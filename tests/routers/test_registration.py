@@ -1,5 +1,5 @@
 import pytest
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 
 from mcp_hwc.core.tool_registry import ToolRegistry
 from mcp_hwc.routers.k8s import register_k8s_tools
@@ -9,7 +9,7 @@ from mcp_hwc.routers.pricing import register_pricing_tools
 
 @pytest.mark.anyio
 async def test_obs_tools_registration():
-    mcp = FastMCP("test")
+    mcp = MCPServer("test")
     registry = ToolRegistry()
     register_obs_tools(registry)
     registry.apply_to(mcp, enabled_toolsets={"storage"})
@@ -28,7 +28,7 @@ async def test_obs_tools_registration():
 
 @pytest.mark.anyio
 async def test_k8s_tools_registration():
-    mcp = FastMCP("test")
+    mcp = MCPServer("test")
     registry = ToolRegistry()
     register_k8s_tools(registry)
     registry.apply_to(mcp, enabled_toolsets={"kubernetes"})
@@ -47,7 +47,7 @@ async def test_k8s_tools_registration():
 
 @pytest.mark.anyio
 async def test_pricing_tools_registration():
-    mcp = FastMCP("test")
+    mcp = MCPServer("test")
     registry = ToolRegistry()
     register_pricing_tools(registry)
     registry.apply_to(mcp, enabled_toolsets={"pricing"})

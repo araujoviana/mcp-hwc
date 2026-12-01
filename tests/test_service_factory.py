@@ -4,7 +4,7 @@ import decimal
 from unittest.mock import MagicMock
 
 import pytest
-from mcp.server.fastmcp.exceptions import ToolError
+from mcp.server.mcpserver.exceptions import ToolError
 
 from mcp_hwc.core import service_factory
 

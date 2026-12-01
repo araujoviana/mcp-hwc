@@ -447,11 +447,12 @@ def test_component_cli_rejects_kerberos_cluster() -> None:
         )
 
 
-def test_mrs_tools_registered_in_mcp() -> None:
+@pytest.mark.anyio
+async def test_mrs_tools_registered_in_mcp() -> None:
     from mcp_hwc.server import create_server
 
     mrs_mcp = create_server(toolsets="bigdata")
-    tool_names = {t.name for t in mrs_mcp._tool_manager.list_tools()}
+    tool_names = {t.name for t in await mrs_mcp.list_tools()}
     expected = {
         "mrs_list_clusters",
         "mrs_run_sql",

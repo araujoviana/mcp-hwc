@@ -6,8 +6,8 @@ from pathlib import Path
 from typing import Annotated
 
 import pytest
-from mcp.server.fastmcp import FastMCP
-from mcp.server.fastmcp.exceptions import ToolError
+from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 
@@ -95,13 +95,13 @@ class _EcsOutput(BaseModel):
     selected: dict[str, object] = Field(description="Selected VM parameters.")
 
 
-def _build_compliant_mock_server() -> FastMCP:
+def _build_compliant_mock_server() -> MCPServer:
     """Offline mock server simulating the redesigned 0.5.0 catalog contracts."""
     read_only = os.environ.get("MCP_HWC_READ_ONLY") == "1"
     toolsets = set(
         (os.environ.get("MCP_HWC_TOOLSETS") or "default").replace(" ", "").split(",")
     )
-    server = FastMCP("mock-hwc-v2")
+    server = MCPServer("mock-hwc-v2")
 
     ro_ann = ToolAnnotations(
         readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True

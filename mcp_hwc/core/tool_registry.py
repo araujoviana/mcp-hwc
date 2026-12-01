@@ -160,12 +160,12 @@ class RegisteredTool:
     def __post_init__(self) -> None:
         if not self.name or not self.name.strip():
             raise ValueError("Tool name must be a non-empty string.")
-        if self.annotations is not None and self.annotations.readOnlyHint is not None:
-            if self.read_only and self.annotations.readOnlyHint is False:
+        if self.annotations is not None and self.annotations.read_only_hint is not None:
+            if self.read_only and self.annotations.read_only_hint is False:
                 raise ValueError(
                     f"Tool {self.name!r} sets read_only=True but annotations.readOnlyHint=False."
                 )
-            if not self.read_only and self.annotations.readOnlyHint is True:
+            if not self.read_only and self.annotations.read_only_hint is True:
                 object.__setattr__(self, "read_only", True)
 
 
@@ -202,13 +202,13 @@ class ToolRegistry:
         """Decorator that registers a callable in this registry."""
 
         def decorator(fn: Callable[..., Any]) -> Callable[..., Any]:
-            if read_only is False and annotations is not None and annotations.readOnlyHint is True:
+            if read_only is False and annotations is not None and annotations.read_only_hint is True:
                 raise ValueError(
                     f"Tool {(name or fn.__name__)!r} sets read_only=False "
                     "but annotations.readOnlyHint=True."
                 )
             resolved_read_only = (
-                bool(annotations is not None and annotations.readOnlyHint is True)
+                bool(annotations is not None and annotations.read_only_hint is True)
                 if read_only is None
                 else read_only
             )
@@ -250,7 +250,7 @@ class ToolRegistry:
         enabled_toolsets: set[str],
         read_only: bool = False,
     ) -> list[RegisteredTool]:
-        """Bind resolved tools onto a FastMCP-compatible server in deterministic order."""
+        """Bind resolved tools onto an MCPServer-compatible server in deterministic order."""
         resolved = self.resolve(enabled_toolsets, read_only=read_only)
         for tool in resolved:
             kwargs: dict[str, Any] = {"name": tool.name}

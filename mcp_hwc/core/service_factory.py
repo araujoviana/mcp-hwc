@@ -176,7 +176,7 @@ def execute_cli_tool(
 
 
 def _run_tool_call(call: Callable[[], T]) -> T:
-    from mcp.server.fastmcp.exceptions import ToolError
+    from mcp.server.mcpserver.exceptions import ToolError
 
     from mcp_hwc.cloud_services.cli_service import CliServiceError
     from mcp_hwc.cloud_services.obs_service import ObsServiceError

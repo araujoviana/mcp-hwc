@@ -5,7 +5,7 @@ from __future__ import annotations
 import copy
 
 import pytest
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 from mcp.types import ToolAnnotations
 
 from mcp_hwc.core.tool_registry import (
@@ -311,7 +311,7 @@ async def test_tool_registry_apply_to_fastmcp() -> None:
         """Return account info."""
         return "ok"
 
-    mcp_full = FastMCP("test-full")
+    mcp_full = MCPServer("test-full")
     applied_full = registry.apply_to(mcp_full, enabled_toolsets={"account", "compute"})
     assert [t.name for t in applied_full] == ["account_info", "ecs_delete", "ecs_list"]
 
@@ -321,10 +321,10 @@ async def test_tool_registry_apply_to_fastmcp() -> None:
     assert by_name["ecs_list"].title == "List ECS"
     assert by_name["ecs_list"].description == "List VMs"
     assert by_name["ecs_list"].annotations is not None
-    assert by_name["ecs_list"].annotations.readOnlyHint is True
+    assert by_name["ecs_list"].annotations.read_only_hint is True
     assert by_name["account_info"].description == "Return account info."
 
-    mcp_ro = FastMCP("test-ro")
+    mcp_ro = MCPServer("test-ro")
     applied_ro = registry.apply_to(
         mcp_ro,
         enabled_toolsets={"account", "compute"},

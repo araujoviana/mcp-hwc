@@ -7,7 +7,8 @@ import zipfile
 from types import SimpleNamespace
 
 import pytest
-from mcp.server.fastmcp.exceptions import ToolError
+from mcp import Client
+from mcp.server.mcpserver.exceptions import ToolError
 
 
 @pytest.fixture(autouse=True)
@@ -15,8 +16,6 @@ def setup_env(monkeypatch):
     monkeypatch.setenv("HWC_AK", "fake-ak")
     monkeypatch.setenv("HWC_SK", "fake-sk")
 
-
-from mcp.shared.memory import create_connected_server_and_client_session
 
 from mcp_hwc import server
 from mcp_hwc.cloud_services.obs_service import ObsServiceError
@@ -1105,33 +1104,27 @@ def test_ssh_exec_command_defaults_allow_unknown_host_false(
 async def test_mcp_session_can_call_obs_list_buckets(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(service_factory, "get_obs_service", lambda: FakeObsService())
 
-    async with create_connected_server_and_client_session(
-        server.mcp, raise_exceptions=True
-    ) as session:
+    async with Client(server.mcp) as session:
         result = await session.call_tool("obs_list_buckets", {})
 
-    assert result.isError is False
-    assert result.structuredContent["bucket_count"] == 1
-    assert result.structuredContent["buckets"][0]["name"] == "alpha"
+    assert result.is_error is False
+    assert result.structured_content["bucket_count"] == 1
+    assert result.structured_content["buckets"][0]["name"] == "alpha"
 
 
 @pytest.mark.anyio
 async def test_mcp_session_can_call_api_list_operations(monkeypatch: pytest.MonkeyPatch) -> None:
-    async with create_connected_server_and_client_session(
-        server.mcp, raise_exceptions=True
-    ) as session:
+    async with Client(server.mcp) as session:
         result = await session.call_tool("api_list_operations", {"service": "rds", "limit": 5})
 
-    assert result.isError is False
-    assert result.structuredContent["service"] == "rds"
-    assert result.structuredContent["summary"]["read"] > 0
+    assert result.is_error is False
+    assert result.structured_content["service"] == "rds"
+    assert result.structured_content["summary"]["read"] > 0
 
 
 @pytest.mark.anyio
 async def test_mcp_session_exposes_default_18_tools_and_resources() -> None:
-    async with create_connected_server_and_client_session(
-        server.mcp, raise_exceptions=True
-    ) as session:
+    async with Client(server.mcp) as session:
         tools = await session.list_tools()
         resources = await session.list_resources()
         templates = await session.list_resource_templates()
@@ -1145,21 +1138,19 @@ async def test_mcp_session_exposes_default_18_tools_and_resources() -> None:
     assert "api_read" in tool_names
     assert "api_write" in tool_names
     assert any(str(r.uri) == "hwc://defaults" for r in resources.resources)
-    assert any(t.uriTemplate == "hwc://defaults/{service}" for t in templates.resourceTemplates)
+    assert any(t.uri_template == "hwc://defaults/{service}" for t in templates.resource_templates)
 
 
 @pytest.mark.anyio
 async def test_mcp_session_read_only_mode_excludes_write_tools() -> None:
     ro_server = server.create_server(toolsets="all", read_only=True)
-    async with create_connected_server_and_client_session(
-        ro_server, raise_exceptions=True
-    ) as session:
+    async with Client(ro_server) as session:
         tools = await session.list_tools()
 
     assert len(tools.tools) > 11
     for tool in tools.tools:
         assert tool.annotations is not None
-        assert tool.annotations.readOnlyHint is True
+        assert tool.annotations.read_only_hint is True
     names = {t.name for t in tools.tools}
     assert "ecs_create_vm" not in names
     assert "api_write" not in names
@@ -1227,14 +1218,12 @@ async def test_mcp_session_can_call_ecs_create_vm(monkeypatch: pytest.MonkeyPatc
         lambda service_name, *args, **kwargs: FakeWorkflowService(service_name),
     )
 
-    async with create_connected_server_and_client_session(
-        server.mcp, raise_exceptions=True
-    ) as session:
+    async with Client(server.mcp) as session:
         result = await session.call_tool("ecs_create_vm", {"region": "la-south-2"})
 
-    assert result.isError is False
-    assert result.structuredContent["created"] is True
-    assert result.structuredContent["job_id"] == "job-1"
+    assert result.is_error is False
+    assert result.structured_content["created"] is True
+    assert result.structured_content["job_id"] == "job-1"
 
 
 @pytest.mark.anyio
@@ -1242,14 +1231,12 @@ async def test_mcp_session_can_call_ssh_tool_when_enabled(monkeypatch: pytest.Mo
     monkeypatch.setattr(service_factory, "get_ssh_service", lambda: FakeSshService())
     ssh_server = server.create_server(toolsets="default,ssh")
 
-    async with create_connected_server_and_client_session(
-        ssh_server, raise_exceptions=True
-    ) as session:
+    async with Client(ssh_server) as session:
         result = await session.call_tool(
             "ssh_exec_command",
             {"host": "10.0.0.10", "username": "root", "command": "id"},
         )
 
-    assert result.isError is False
-    assert result.structuredContent["exit_status"] == 0
+    assert result.is_error is False
+    assert result.structured_content["exit_status"] == 0
 

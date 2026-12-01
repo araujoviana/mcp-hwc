@@ -4,7 +4,7 @@ import asyncio
 import uuid
 from typing import Annotated, Literal
 
-from mcp.server.fastmcp.exceptions import ToolError
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field
 

@@ -5,7 +5,7 @@ import json
 import os
 import sys
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 
 from mcp_hwc.core.defaults import _SERVICE_DEFAULTS, resolve_service_defaults
 from mcp_hwc.core.tool_registry import ToolRegistry, parse_read_only_flag, parse_toolsets
@@ -58,7 +58,7 @@ def create_server(
     *,
     toolsets: str | None = None,
     read_only: bool | None = None,
-) -> FastMCP:
+) -> MCPServer:
     """Create and configure the Huawei Cloud MCP server instance."""
     enabled_toolsets = parse_toolsets(
         toolsets if toolsets is not None else os.getenv("MCP_HWC_TOOLSETS")
@@ -67,7 +67,7 @@ def create_server(
         read_only if read_only is not None else parse_read_only_flag(os.getenv("MCP_HWC_READ_ONLY"))
     )
 
-    server = FastMCP("huawei-cloud", instructions=_MCP_INSTRUCTIONS)
+    server = MCPServer("huawei-cloud", instructions=_MCP_INSTRUCTIONS)
     registry = build_tool_registry(read_only=is_read_only)
     registry.apply_to(server, enabled_toolsets=enabled_toolsets, read_only=is_read_only)
 

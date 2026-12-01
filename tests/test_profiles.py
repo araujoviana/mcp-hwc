@@ -94,9 +94,10 @@ def test_switch_profile_rejects_file_without_credentials(
         profiles.switch_profile("broken")
 
 
-def test_profile_tools_registered_in_mcp() -> None:
+@pytest.mark.anyio
+async def test_profile_tools_registered_in_mcp() -> None:
     from mcp_hwc.server import mcp
 
-    tool_names = {t.name for t in mcp._tool_manager.list_tools()}
+    tool_names = {t.name for t in await mcp.list_tools()}
     expected = {"account_list_profiles", "account_switch_profile"}
     assert expected.issubset(tool_names), f"Missing tools: {expected - tool_names}"

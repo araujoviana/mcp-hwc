@@ -1,5 +1,5 @@
 import pytest
-from mcp.server.fastmcp.exceptions import ToolError
+from mcp.server.mcpserver.exceptions import ToolError
 
 from mcp_hwc.core.errors import build_access_denied_hint, is_access_denied
 from mcp_hwc.core.service_factory import _run_tool_call

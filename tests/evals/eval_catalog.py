@@ -71,17 +71,27 @@ _WRITE_TOOL_CANDIDATES = frozenset(
 )
 
 
+_ANNOTATION_SNAKE_ALIASES = {
+    "readOnlyHint": "read_only_hint",
+    "destructiveHint": "destructive_hint",
+    "idempotentHint": "idempotent_hint",
+    "openWorldHint": "open_world_hint",
+}
+
+
 def _get_annotation(tool: Any, name: str) -> Any:
     annotations = getattr(tool, "annotations", None)
     if annotations is None:
         return None
+    snake_name = _ANNOTATION_SNAKE_ALIASES.get(name, name)
     if isinstance(annotations, dict):
-        return annotations.get(name)
-    return getattr(annotations, name, None)
+        return annotations[name] if name in annotations else annotations.get(snake_name)
+    val = getattr(annotations, name, None)
+    return val if val is not None else getattr(annotations, snake_name, None)
 
 
 def _tool_params(tool: Any) -> dict[str, dict[str, Any]]:
-    schema = getattr(tool, "inputSchema", None) or {}
+    schema = getattr(tool, "inputSchema", None) or getattr(tool, "input_schema", None) or {}
     props = schema.get("properties") if isinstance(schema, dict) else {}
     if not isinstance(props, dict):
         return {}
@@ -89,7 +99,7 @@ def _tool_params(tool: Any) -> dict[str, dict[str, Any]]:
 
 
 def _tool_required(tool: Any) -> set[str]:
-    schema = getattr(tool, "inputSchema", None) or {}
+    schema = getattr(tool, "inputSchema", None) or getattr(tool, "input_schema", None) or {}
     required = schema.get("required") if isinstance(schema, dict) else []
     if not isinstance(required, list):
         return set()
@@ -102,7 +112,7 @@ def _has_description(prop_schema: dict[str, Any]) -> bool:
 
 
 def _has_structured_output_schema(tool_dict: dict[str, Any]) -> bool:
-    out = tool_dict.get("outputSchema")
+    out = tool_dict.get("outputSchema") or tool_dict.get("output_schema")
     if not isinstance(out, dict):
         return False
     props = out.get("properties")
@@ -133,7 +143,7 @@ def _is_mixed_read_write_tool(tool: Any) -> bool:
 
 def compute_catalog_metrics(tools: list[Any], resources: list[Any]) -> dict[str, int]:
     """Compute catalog size, schema hygiene, and safety metrics from MCP tools/resources."""
-    dumped = [t.model_dump(mode="json", exclude_none=True) for t in tools]
+    dumped = [t.model_dump(mode="json", exclude_none=True, by_alias=True) for t in tools]
     serialized = json.dumps(dumped)
     total_chars = len(serialized)
 
@@ -252,9 +262,13 @@ async def _invoke_tool(
     except Exception as exc:  # noqa: BLE001
         return True, str(exc)
 
-    if hasattr(res, "isError"):
-        is_err = bool(res.isError)
+    if hasattr(res, "isError") or hasattr(res, "is_error"):
+        is_err = bool(
+            res.isError if hasattr(res, "isError") else getattr(res, "is_error", False)
+        )
         structured = getattr(res, "structuredContent", None)
+        if structured is None:
+            structured = getattr(res, "structured_content", None)
         if not is_err and structured is not None:
             return False, structured
         content = getattr(res, "content", None) or []

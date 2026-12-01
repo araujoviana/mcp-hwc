@@ -84,11 +84,12 @@ def test_quote_export_terraform() -> None:
     assert "100.0" in tf_text
 
 
-def test_pricing_tools_registered_in_mcp() -> None:
+@pytest.mark.anyio
+async def test_pricing_tools_registered_in_mcp() -> None:
     from mcp_hwc.server import create_server
 
     pricing_mcp = create_server(toolsets="pricing")
-    tool_names = {t.name for t in pricing_mcp._tool_manager.list_tools()}
+    tool_names = {t.name for t in await pricing_mcp.list_tools()}
     expected = {
         "pricing_discover_specs",
         "pricing_create_quote",
