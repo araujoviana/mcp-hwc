@@ -4,7 +4,7 @@
 
 Control **Huawei Cloud** directly from your AI assistant.
 
-`mcp-hwc` is a Model Context Protocol (MCP) server that connects tools like Claude Code or OpenCode to Huawei Cloud. Provision VMs, manage Kubernetes, deploy serverless code, query logs, or inspect pricing using natural language.
+`mcp-hwc` is a Model Context Protocol (MCP) server that connects tools like Claude Code or OpenCode to Huawei Cloud across **194 Huawei Cloud SDK services** and **16,831 API operations**. Provision VMs, manage Kubernetes, deploy serverless code, query logs, or inspect pricing using natural language.
 
 > ⚠️ **Resource Warning:** Operations create real, billable cloud resources. Review planned actions before approving tool execution.
 
@@ -28,6 +28,8 @@ cp .env.example .env
 
 ### 2. Connect to Your Assistant
 
+You can generate an assistant configuration snippet with `uv --directory /path/to/mcp-hwc run mcp-hwc --generate-config`, or configure manually:
+
 **Claude Code**
 ```bash
 claude mcp add hwc -- uv --directory /path/to/mcp-hwc run mcp-hwc
@@ -48,58 +50,148 @@ claude mcp add hwc -- uv --directory /path/to/mcp-hwc run mcp-hwc
 
 ## Configuration
 
-Set in `.env` or export in your shell:
+### Environment Variables
+
+Set in `.env` (or the path in `MCP_HWC_ENV_FILE`) or export in your shell:
 
 | Variable | Required | Description |
 | :--- | :---: | :--- |
-| `HWC_AK` | **Yes** | Access Key ID |
-| `HWC_SK` | **Yes** | Secret Access Key |
-| `HWC_SECURITY_TOKEN` | No | Temporary security token (if using STS/IAM) |
+| `HWC_AK` | **Yes** | Access Key ID. |
+| `HWC_SK` | **Yes** | Secret Access Key. |
+| `HWC_SECURITY_TOKEN` | No | Temporary security token (if using STS/IAM). |
 | `HWC_REGION` | No | Default region (e.g. `sa-brazil-1`, `la-south-2`). Auto-inferred if omitted. |
 | `HWC_PROJECT_ID` | No | Resolved automatically via IAM when region is known. |
-| `MCP_HWC_ENABLE_SERVICE_TOOLS` | No | Expose raw per-service SDK tools (`all` or e.g. `ecs,vpc`). Hidden by default to minimize context overhead. |
+| `MCP_HWC_TOOLSETS` | No | Comma-separated toolsets to expose (`default`, `all`, or specific names). Defaults to `default`. |
+| `MCP_HWC_READ_ONLY` | No | Set to `1`, `true`, or `yes` to expose read-only tools only (reduces `default` from 18 to 11 tools and disables OBS result spooling). |
+| `MCP_HWC_ENV_FILE` | No | Custom path to the `.env` configuration file. |
+| `MCP_HWC_CLI_BACKEND` | No | Backend for CLI-wrapped tools (`auto`, `local`, or `container`). |
+| `MCP_HWC_KUBECTL_IMAGE` | No | Container image override used for containerized `kubectl` execution. |
+| `MCP_HWC_KNOWN_HOSTS` | No | Custom `known_hosts` file path for SSH host key verification. |
+| `MCP_HWC_SPOOL_BUCKET` | No | OBS bucket name for spooling large responses. |
+| `MCP_HWC_SPOOL_REGION` | No | Region of the OBS spool bucket. |
+
+> **Removed in 0.5.0:** `MCP_HWC_ENABLE_SERVICE_TOOLS` has been removed. All 194 SDK services are accessed through the generic `api_*` tools (`api_list_operations`, `api_describe_operation`, `api_read`, `api_write`).
+
+### CLI Flags
+
+- `--generate-config`: Print MCP client configuration snippets and exit.
+- `--toolsets <list>`: Override `MCP_HWC_TOOLSETS` (e.g. `--toolsets default,kubernetes,ssh` or `--toolsets all`).
+- `--read-only`: Enable read-only mode (equivalent to `MCP_HWC_READ_ONLY=1`).
 
 ### Multi-Account Profiles
 Create profile files alongside `.env` (e.g. `.env.work`, `.env.personal`):
-- Switch in chat: *"Switch to my work account"* (calls `hwc_switch_profile("work")`)
-- Inspect active accounts: *"Which account is active?"* (calls `hwc_list_profiles`)
+- Switch in chat: *"Switch to my work account"* (calls `account_switch_profile("work")`)
+- Inspect active accounts: *"Which account is active?"* (calls `account_list_profiles`)
 
 ---
 
 ## Example Prompts
 
 - **Compute**: *"Create an Ubuntu VM in São Paulo that I can SSH into"*
-- **Serverless**: *"Deploy this directory as a FunctionGraph function"*
-- **Containers**: *"Push local image `my-app:v1` to SWR"*
-- **Kubernetes**: *"Get kubeconfig for my CCE cluster and list failing pods"*
+- **Serverless** *(opt-in `serverless`)*: *"Deploy this directory as a FunctionGraph function"*
+- **Containers** *(opt-in `containers`)*: *"Push local image `my-app:v1` to SWR"*
+- **Kubernetes** *(opt-in `kubernetes`)*: *"Get kubeconfig for my CCE cluster and list failing pods"*
 - **Observability**: *"Query LTS logs for error traces in the last hour"*
-- **Big Data**: *"Run `SHOW DATABASES` in Hive on MRS cluster `analytics`"*
+- **Big Data** *(opt-in `bigdata`)*: *"Run `SHOW DATABASES` in Hive on MRS cluster `analytics`"*
 - **Storage**: *"Upload this file to bucket `my-data` and get a signed URL"*
-- **Pricing**: *"Estimate monthly cost for a c6.large.2 ECS with 100GB SSD in Santiago"*
+- **Pricing** *(opt-in `pricing`)*: *"Estimate monthly cost for a c6.large.2 ECS with 100GB SSD in Santiago"*
 
 ---
 
-## Architecture
+## Architecture & Toolsets
 
-To keep context windows small and token costs low, `mcp-hwc` uses a 3-tier structure:
+To keep context windows small and token costs low, `mcp-hwc` ships a **default catalog of 18 tools across 5 toolsets (< 6,000 tokens)** while supporting **21 opt-in tools across 7 additional toolsets** (**39 tools total** with `MCP_HWC_TOOLSETS=all`), backed by generic SDK reflection across **194 services** and **16,831 API operations**.
 
-1. **Workflow Helpers**: Curated high-level tools for common operations (`ecs_create_vm`, `obs_*`, `swr_upload_image`, `functiongraph_deploy_code`, `lts_query_logs`, `cce_*`, `k8s_*`, `mrs_*`).
-2. **Resource Discovery**: Smart defaults and intent resolution (`huaweicloud_resolve_defaults`, `huaweicloud_summarize_capabilities`).
-3. **Generic SDK Reflection**: Full access to 75+ Huawei Cloud SDKs and 3,000+ API operations (`huaweicloud_call_operation`) without bloating the assistant's schema.
+### Default Toolsets (`MCP_HWC_TOOLSETS=default`, 18 tools)
 
-### Highlights
-- **Token Efficient**: Dense TypeScript signatures, compact table outputs, and automatic local/OBS spooling reduce token footprint by up to 98%.
-- **Hardened Security**: Masked passwords/tokens in CLI output, automated `docker logout`, and host key verification for SSH.
-- **Self-Contained**: `kubectl` and `helm` execute via local binaries or containerized fallbacks automatically.
+| Toolset | Count | Tools |
+| :--- | :---: | :--- |
+| `account` | 2 | `account_list_profiles`, `account_switch_profile` |
+| `api` | 6 | `api_list_services`, `api_list_operations`, `api_describe_operation`, `api_read`, `api_write`, `api_wait_condition` |
+| `compute` | 2 | `ecs_list_flavors`, `ecs_create_vm` |
+| `storage` | 7 | `obs_list_buckets`, `obs_create_bucket`, `obs_list_objects`, `obs_get_object`, `obs_put_object`, `obs_download_object`, `obs_delete_resource` |
+| `observability` | 1 | `lts_query_logs` |
+
+### Opt-in Toolsets (21 tools; 39 tools total with `all`)
+
+| Toolset | Count | Tools |
+| :--- | :---: | :--- |
+| `kubernetes` | 6 | `cce_create_kubeconfig`, `cce_wait_resource`, `k8s_get_resource`, `k8s_apply_manifest`, `k8s_get_logs`, `k8s_exec_pod` |
+| `containers` | 1 | `swr_push_image` |
+| `serverless` | 1 | `functiongraph_deploy_function` |
+| `bigdata` | 5 | `mrs_list_clusters`, `mrs_run_sql`, `mrs_submit_job`, `mrs_exec_node`, `mrs_run_component` |
+| `pricing` | 4 | `pricing_discover_specs`, `pricing_create_quote`, `pricing_list_quotes`, `pricing_get_quote` |
+| `sfs` | 1 | `sfs_create_share` |
+| `ssh` | 3 | `ssh_exec_command`, `ssh_upload_file`, `ssh_download_file` |
+
+### MCP Resources
+
+Smart service defaults are exposed as MCP Resources rather than tools:
+- `hwc://defaults` — Index of supported service defaults.
+- `hwc://defaults/{service}` — Recommended defaults and provisioning profile for a given service.
+
+---
+
+## Safety & Read-Only Mode
+
+- **Fail-closed `api_read`**: Allows verified `GET`/`HEAD` read operations plus a small audited `POST` allowlist; mutating `GET`/`POST` operations are blocked and redirected to `api_write`.
+- **Safe defaults**:
+  - `ecs_create_vm` defaults `public_access=False` and never opens `0.0.0.0/0` SSH automatically.
+  - `sfs_create_share` defaults `return_password=False`.
+  - `ssh_*` tools default `allow_unknown_host=False`.
+- **Read-only mode (`MCP_HWC_READ_ONLY=1` / `--read-only`)**: Exposes read-only tools only (reducing the `default` catalog from 18 to 11 tools) and disables OBS result spooling.
+- **Hardened CLI & container execution**: Masked passwords/tokens in CLI output, automated `docker logout`, and local or containerized `kubectl` execution via `MCP_HWC_CLI_BACKEND`.
 
 ---
 
 ## Development
 
 ```bash
-uv run pytest          # Run unit tests (~1,100 tests)
+uv run pytest          # Run unit tests
 uv run ruff check .    # Lint and style checks
 ```
+
+---
+
+## Upgrading to 0.5.0
+
+Highlights in 0.5.0:
+
+- **MCP Python SDK v2 (`MCPServer`)**: Migrated server runtime to MCP Python SDK v2.
+- **Schema annotations, structured outputs & refined descriptions**: Tools declare MCP annotations, structured output schemas, and tighter descriptions.
+- **Composable toolsets**: Default catalog trimmed to 18 tools across 5 toolsets (< 6,000 tokens), with 7 opt-in toolsets (21 additional tools; 39 total with `all`).
+- **Read-only mode & split `api_read` / `api_write`**: Fail-closed read execution and `--read-only` / `MCP_HWC_READ_ONLY=1` enforcement.
+
+### 0.4.x → 0.5.0 Migration Table
+
+| 0.4.x | 0.5.0 |
+| :--- | :--- |
+| `hwc_list_profiles` | `account_list_profiles` |
+| `hwc_switch_profile` | `account_switch_profile` |
+| `huaweicloud_list_services` | `api_list_services` |
+| `huaweicloud_list_operations`, `huaweicloud_summarize_capabilities` | `api_list_operations` |
+| `huaweicloud_describe_operation` | `api_describe_operation` |
+| `huaweicloud_call_operation` | `api_read` / `api_write` |
+| `huaweicloud_wait_for_condition` | `api_wait_condition` |
+| `huaweicloud_resolve_defaults` | MCP Resource `hwc://defaults/{service}` (index `hwc://defaults`) |
+| `ecs_list_compatible_flavors` | `ecs_list_flavors` |
+| `obs_manage_bucket` | `obs_list_buckets`, `obs_create_bucket`, `obs_delete_resource` |
+| `obs_manage_object` | `obs_list_objects`, `obs_get_object`, `obs_put_object`, `obs_delete_resource` |
+| `obs_transfer` | `obs_put_object` (`source_path`), `obs_download_object` |
+| `cce_get_kubeconfig` | `cce_create_kubeconfig` (`kubernetes`) |
+| `cce_wait_for_resource` | `cce_wait_resource` (`kubernetes`) |
+| `k8s_resource` | `k8s_get_resource`, `k8s_apply_manifest` (`kubernetes`) |
+| `k8s_exec_logs` | `k8s_get_logs`, `k8s_exec_pod` (`kubernetes`) |
+| `swr_upload_image` | `swr_push_image` (`containers`) |
+| `functiongraph_deploy_code` | `functiongraph_deploy_function` (`serverless`) |
+| `mrs_node_execute` / `mrs_component_cli` | `mrs_exec_node` / `mrs_run_component` (`bigdata`) |
+| `price_catalog` | `pricing_discover_specs` (`pricing`) |
+| `price_quote` | `pricing_create_quote`, `pricing_list_quotes`, `pricing_get_quote` (`pricing`) |
+| `sfs_create_accessible_share` | `sfs_create_share` (`sfs`) |
+| `ssh_execute`, `ssh_upload_file`, `ssh_download_file` | `ssh_exec_command`, `ssh_upload_file`, `ssh_download_file` (`ssh`) |
+| `postgres_execute_sql` | Removed |
+| `helm_action` | Removed (use `k8s_*` tools or local `helm` CLI) |
+| `MCP_HWC_ENABLE_SERVICE_TOOLS` / `<service>_{list,describe,call}_operation` | Removed (use `api_list_operations`, `api_describe_operation`, `api_read`, `api_write`) |
 
 ## Upgrading to 0.4.0
 

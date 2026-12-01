@@ -10,33 +10,44 @@ Every change to this project must bump `version` in `pyproject.toml`, following 
 
 While the project is pre-1.0 (`0.x.y`), breaking changes are expected and bump MINOR instead of MAJOR, per SemVer's pre-1.0 convention.
 
-- Required environment variables: `HWC_AK` and `HWC_SK`.
+## Credentials, Profiles & Discovery
+
+- Required environment variables: `HWC_AK` and `HWC_SK` (or a named profile via `account_list_profiles` and `account_switch_profile` in the `account` toolset).
 - Optional credential environment variable: `HWC_SECURITY_TOKEN` for temporary credentials.
 - Do not require users to set `HWC_REGION`, `HWC_PROJECT_ID`, `HWC_ECS_*`, `HWC_RDS_*`, or `HWC_OBS_*` in normal agent flows.
-- Assume the user wants the least-input path. Prefer zero-question or one-question provisioning flows, and only ask when the missing choice materially changes region, cost, security, deletion risk, or required secrets.
-- Region should come from user input, the tool call arguments, the request payload when available, or endpoint inference.
-- Common human region aliases such as `santiago` and `sao paulo` should be accepted and normalized to Huawei region codes automatically.
-- `project_id` should be resolved automatically by the Huawei SDK through IAM when the region is known. If automatic resolution is ambiguous, prefer an explicit `project_id` tool argument instead of asking for an env var.
-- For IAM and other global-account flows, prefer automatic region-based domain discovery first; only fall back to an explicit `domain_id` tool argument when needed.
-- When the user gives a vague provisioning request, prefer `huaweicloud_resolve_defaults` first so the agent can anchor on a strong least-input profile before falling back to raw schema discovery.
-- For ECS provisioning flows, use `ecs_create_vm` first. It resolves normal VPC, subnet, security-group, image, flavor, and create payload details from minimal input.
-- After provisioning SSH-capable compute such as ECS instances, use `ssh_execute`, `ssh_upload_file`, and `ssh_download_file` to install packages, edit config files, move artifacts, and validate services.
-- When a workflow needs a container image pushed to SWR, prefer `swr_upload_image` over telling the user to log in and push manually.
-- When a workflow needs FunctionGraph code deployed from local files, prefer `functiongraph_deploy_code` over asking the user to zip or base64-encode source by hand.
-- When a workflow needs logs from LTS, prefer `lts_query_logs` to resolve log groups or streams by name and filter log output in one step.
-- For RDS provisioning flows, use `vpc_*` tools for networking prerequisites before calling `rds_*` operations.
-- For CCE and MRS provisioning flows, create or reuse the whole dependency chain automatically: VPC, subnet, security groups, EIP/ELB, storage, node pools, and related add-ons unless the user explicitly wants manual control.
-- When the user asks for cluster-internal operations on CCE, use `cce_get_kubeconfig` and then the `k8s_*` or `helm_*` tools instead of pretending the Huawei SDK alone can replace kubectl or helm.
-- The Kubernetes and Helm tools support `execution_backend="auto"`, which prefers local binaries and otherwise falls back to a containerized runner on the MCP host.
-- For database provisioning flows such as RDS, DWS, CloudTable, GaussDB, TaurusDB, GeminiDB-style `gaussdb_nosql`, DDS, DCS, DDM, DAS, and DMS or DRS families, create networking, backups, and optional KMS or CBR resources automatically when they are implied by the request.
-- Use IAM tools to manage policies, users, groups, agencies, roles, access keys, and related identity resources instead of telling the user to handle IAM manually.
-- Use the networking service tools for full network setup when needed: `vpc_*`, `nat_*`, `dns_*`, `er_*`, `vpn_*`, `dc_*`, `geip_*`, `ga_*`, `vpcep_*`, `cc_*`, `esw_*`, `apig_*`, `cdn_*`, `elb_*`, and `eip_*`.
-- Container-platform coverage includes `cce_*`, `cae_*`, `functiongraph_*`, `asm_*`, `swr_*`, and `ucs_*`.
-- Prefer workflow tools before raw SDK calls. Use `huaweicloud_list_services` and the generic `huaweicloud_*` tools when you need service aliases, uncommon operations, or `api_version` selection. Use `huaweicloud_summarize_capabilities` first when the user asks what a service can do at a high level. Service-specific `*_list_operations`, `*_describe_operation`, and `*_call_operation` tools are hidden from the MCP catalog by default; expose them with `MCP_HWC_ENABLE_SERVICE_TOOLS=all` or a comma-separated service allowlist.
+- Region should come from user input, tool call arguments, request payloads, or endpoint inference. Common human region aliases such as `santiago` and `sao paulo` are normalized to Huawei region codes automatically.
+- `project_id` is resolved automatically by the Huawei SDK through IAM when the region is known; if ambiguous, pass an explicit `project_id` tool argument rather than asking for an environment variable.
+- For IAM and other global-account flows, prefer automatic region-based domain discovery first; fall back to an explicit `domain_id` tool argument only when needed.
+
+## Toolsets & Read-Only Mode (0.5.0)
+
+- Default toolsets (`account`, `api`, `compute`, `storage`, `observability`) expose 18 tools.
+- Opt-in toolsets (`kubernetes`, `containers`, `serverless`, `bigdata`, `pricing`, `sfs`, `ssh`) are enabled via `MCP_HWC_TOOLSETS` or `--toolsets`.
+- Read-only mode (`MCP_HWC_READ_ONLY=1` or `--read-only`) exposes only read-only tools and skips OBS spooling in `lts_query_logs` / `mrs_run_sql`.
+- `MCP_HWC_ENABLE_SERVICE_TOOLS`, `postgres_execute_sql`, `helm_action`, and `huaweicloud_resolve_defaults` were removed; per-service `*_list_operations`, `*_describe_operation`, and `*_call_operation` tools no longer exist.
+
+## Safety & Defaults
+
+- Assume the user wants the least-input path, EXCEPT confirm with the user before creating billed resources (EIPs, VMs, DBs, backups, KMS/CBR), opening network ingress (SSH CIDRs), or running destructive operations when unrequested or ambiguous.
+- When the user gives a vague provisioning request, read the `hwc://defaults` / `hwc://defaults/{service}` MCP Resources first instead of the removed `huaweicloud_resolve_defaults` tool.
+
+## Workflow & SDK Tools
+
+- **Generic SDK reflection (`api` toolset)**: Prefer dedicated workflow tools first. For any of the 194 SDK services (including IAM, networking such as `vpc`/`nat`/`dns`/`er`/`vpn`/`dc`/`geip`/`ga`/`vpcep`/`cc`/`esw`/`apig`/`cdn`/`elb`/`eip`, and databases such as RDS/DWS/CloudTable/GaussDB/TaurusDB/`gaussdb_nosql`/DDS/DCS/DDM/DAS/DMS/DRS), use `api_list_services`, `api_list_operations` (also returns read/write operation summary counts), `api_describe_operation`, `api_read` (fail-closed read-only), `api_write` (mutating/destructive), and `api_wait_condition`.
+- **Compute (`compute` toolset)**: Use `ecs_create_vm` (`public_access=False` by default, never auto-opens `0.0.0.0/0` SSH without explicit `ssh_cidr`) and `ecs_list_flavors`.
+- **Storage (`storage` toolset)**: Use `obs_list_buckets`, `obs_create_bucket`, `obs_list_objects`, `obs_get_object`, `obs_put_object` (use `source_path` for local files), `obs_download_object`, and `obs_delete_resource`. Prefer bucket-region discovery or explicit `region` arguments instead of extra environment variables.
+- **Observability (`observability` toolset)**: Use `lts_query_logs` to resolve log groups/streams by name and filter log output in one step.
+- **Profiles (`account` toolset)**: Use `account_list_profiles` and `account_switch_profile`.
+- **Kubernetes (`kubernetes` toolset)**: Use `cce_create_kubeconfig`, `cce_wait_resource`, `k8s_get_resource`, `k8s_apply_manifest`, `k8s_get_logs`, and `k8s_exec_pod` (`execution_backend="auto"` via `MCP_HWC_CLI_BACKEND`, preferring local binaries and falling back to a containerized runner).
+- **Containers & Serverless**: Use `swr_push_image` (`containers` toolset) to push images to SWR, and `functiongraph_deploy_function` (`serverless` toolset) to deploy FunctionGraph code from local files.
+- **SFS (`sfs` toolset)**: Use `sfs_create_share` (`return_password=False` by default, backed by SFS Turbo SDK).
+- **SSH (`ssh` toolset)**: Use `ssh_exec_command`, `ssh_upload_file`, and `ssh_download_file` (`allow_unknown_host=False` by default) to configure SSH-capable compute, transfer files, and validate services.
+
+## Service Registry & SDK Architecture
+
 - Every service SDK in Huawei's `huaweicloudsdkall` bundle is registered (194 services). Hand-curated specs live in `SERVICE_SPECS` in `mcp_hwc/core/sdk_service.py`; the rest are generated rows in `mcp_hwc/core/extended_services.py`, checked against the installed SDK by `tests/test_service_specs_contract.py`. When Huawei publishes a new service SDK, add the dependency and a row there. Take the credential scope from the SDK client's `new_builder` credential type, not from guesses. The new-style OBS SDK is registered as `obs_sdk` so it does not shadow the `obs_*` workflow tools.
 - Global services (CDN, Organizations, Cloud Connect, Config/RMS, EPS, TMS, ...) resolve to their single region-free host for regions the SDK does not list, preferring the `-intl` host outside China. `koomessage` and `oroas` are China-only and raise a clear error elsewhere.
-- `modelarts_studio_*` and `maas_*` share the MaStudio SDK surface, `sfs_*` is backed by the SFS Turbo SDK surface, `taurusdb_*` is backed by the GaussDB SDK surface, `geminidb` resolves to `gaussdb_nosql`, `vbs` resolves to `cbr`, and `dms_*` complements `kafka_*`, `rabbitmq_*`, and `rocketmq_*`.
-- CodeArts is split across `codearts_artifact_*`, `codearts_build_*`, `codearts_check_*`, `codearts_deploy_*`, `codearts_pipeline_*`, `codearts_repo_*`, and `codehub_*` because Huawei publishes separate SDK families.
-- Observability and governance coverage now includes `apm_*`, `aom_*`, `lts_*`, `ces_*`, `cts_*`, `config_*`, and `organizations_*`.
-- Security coverage now includes `cfw_*`, `waf_*`, `aad_*`, `antiddos_*`, `cgs_*`, `cbh_*`, and `secmaster_*`.
-- OBS bucket and object operations should prefer bucket-region discovery or explicit `region` arguments instead of extra env configuration, and use `obs_upload_file` / `obs_download_object` when the user needs real file transfer instead of text payloads.
+- `modelarts_studio` and `maas` share the MaStudio SDK surface, `sfs_create_share` / `sfs` is backed by the SFS Turbo SDK surface, `taurusdb` is backed by the GaussDB SDK surface, `geminidb` resolves to `gaussdb_nosql`, `vbs` resolves to `cbr`, and `dms` complements `kafka`, `rabbitmq`, and `rocketmq`.
+- CodeArts is split across `codearts_artifact`, `codearts_build`, `codearts_check`, `codearts_deploy`, `codearts_pipeline`, `codearts_repo`, and `codehub` because Huawei publishes separate SDK families.
+- Observability and governance coverage includes `apm`, `aom`, `lts`, `ces`, `cts`, `config`, and `organizations`.
+- Security coverage includes `cfw`, `waf`, `aad`, `antiddos`, `cgs`, `cbh`, and `secmaster`.
