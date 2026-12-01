@@ -93,7 +93,7 @@ def test_pricing_tools_registered_in_mcp() -> None:
 
 
 def test_catalog_fallback_specs_returns_known_service() -> None:
-    from mcp_hwc.server import _catalog_fallback_specs
+    from mcp_hwc.routers.pricing import _catalog_fallback_specs
 
     specs = _catalog_fallback_specs("ecs")
     assert len(specs) == 1
@@ -101,14 +101,14 @@ def test_catalog_fallback_specs_returns_known_service() -> None:
 
 
 def test_catalog_fallback_specs_returns_empty_for_unknown() -> None:
-    from mcp_hwc.server import _catalog_fallback_specs
+    from mcp_hwc.routers.pricing import _catalog_fallback_specs
 
     specs = _catalog_fallback_specs("nonexistent")
     assert specs == []
 
 
 def test_catalog_fallback_specs_filters_by_keyword() -> None:
-    from mcp_hwc.server import _catalog_fallback_specs
+    from mcp_hwc.routers.pricing import _catalog_fallback_specs
 
     specs = _catalog_fallback_specs("ecs", keyword="xyznope")
     assert specs == []
@@ -116,7 +116,7 @@ def test_catalog_fallback_specs_filters_by_keyword() -> None:
 
 @pytest.mark.anyio
 async def test_price_share_uses_service_hash(monkeypatch: pytest.MonkeyPatch) -> None:
-    from mcp_hwc.server import price_quote
+    from mcp_hwc.routers.pricing import price_quote
 
     store = QuoteStore()
     result = QuoteResult(
@@ -139,7 +139,7 @@ async def test_price_share_uses_service_hash(monkeypatch: pytest.MonkeyPatch) ->
     store.save(result)
 
     monkeypatch.setattr(
-        "mcp_hwc.routers.pricing.get_quote_store",
+        "mcp_hwc.core.service_factory.get_quote_store",
         lambda: store,
     )
 

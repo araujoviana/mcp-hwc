@@ -3,13 +3,8 @@ from __future__ import annotations
 import os
 from typing import TYPE_CHECKING
 
+from mcp_hwc.core import service_factory
 from mcp_hwc.core.result_spooling import DEFAULT_SPOOL_ROW_THRESHOLD
-from mcp_hwc.server import (
-    _run_tool_call,
-    get_obs_service,
-    get_sdk_service,
-    get_ssh_service,
-)
 from mcp_hwc.workflows import mrs as mrs_workflow
 
 if TYPE_CHECKING:
@@ -21,9 +16,9 @@ def mrs_list_clusters(
     state: str | None = None,
 ) -> dict[str, object]:
     """List MRS clusters in a region with their components, security mode, and master addresses. Use this first to find the cluster the other mrs_* tools operate on."""
-    return _run_tool_call(
+    return service_factory._run_tool_call(
         lambda: mrs_workflow.list_clusters(
-            service_factory=get_sdk_service,
+            service_factory=service_factory.get_sdk_service,
             region=region,
             state=state,
         )
@@ -49,9 +44,9 @@ def mrs_run_sql(
     MCP_HWC_SPOOL_BUCKET env var) to enable this for large results."""
     resolved_bucket = spool_bucket or os.environ.get("MCP_HWC_SPOOL_BUCKET")
     resolved_spool_region = spool_region or os.environ.get("MCP_HWC_SPOOL_REGION")
-    return _run_tool_call(
+    return service_factory._run_tool_call(
         lambda: mrs_workflow.run_sql(
-            service_factory=get_sdk_service,
+            service_factory=service_factory.get_sdk_service,
             cluster=cluster,
             sql=sql,
             engine=engine,
@@ -59,7 +54,7 @@ def mrs_run_sql(
             database=database,
             wait=wait,
             timeout_s=timeout_s,
-            obs_service_factory=get_obs_service,
+            obs_service_factory=service_factory.get_obs_service,
             spool_bucket=resolved_bucket,
             spool_region=resolved_spool_region,
             spool_threshold=spool_threshold,
@@ -78,9 +73,9 @@ def mrs_submit_job(
     timeout_s: int = 1800,
 ) -> dict[str, object]:
     """Submit a job to an MRS cluster: MapReduce, SparkSubmit, SparkSql, HiveSql, HiveScript, or Flink. Returns the job id; set wait=True to poll until the job finishes."""
-    return _run_tool_call(
+    return service_factory._run_tool_call(
         lambda: mrs_workflow.submit_job(
-            service_factory=get_sdk_service,
+            service_factory=service_factory.get_sdk_service,
             cluster=cluster,
             job_type=job_type,
             job_name=job_name,
@@ -104,10 +99,10 @@ def mrs_node_execute(
     command_timeout: int = 300,
 ) -> dict[str, object]:
     """Run a shell command on an MRS cluster's master node over SSH with the cluster client env sourced. Credentials default from MRS_SSH_USER/MRS_SSH_KEY/MRS_SSH_PASSWORD env vars."""
-    return _run_tool_call(
+    return service_factory._run_tool_call(
         lambda: mrs_workflow.node_execute(
-            service_factory=get_sdk_service,
-            ssh_service=get_ssh_service(),
+            service_factory=service_factory.get_sdk_service,
+            ssh_service=service_factory.get_ssh_service(),
             cluster=cluster,
             command=command,
             region=region,
@@ -132,10 +127,10 @@ def mrs_component_cli(
     command_timeout: int = 300,
 ) -> dict[str, object]:
     """Run an MRS component CLI on the cluster master node over SSH. component: hdfs, yarn, hive (beeline), spark (spark-sql), kafka (kafka-topics.sh), hbase, clickhouse, or flink; the command is appended to the component entry point (e.g. component='hdfs', command='dfs -ls /tmp')."""
-    return _run_tool_call(
+    return service_factory._run_tool_call(
         lambda: mrs_workflow.component_cli(
-            service_factory=get_sdk_service,
-            ssh_service=get_ssh_service(),
+            service_factory=service_factory.get_sdk_service,
+            ssh_service=service_factory.get_ssh_service(),
             cluster=cluster,
             component=component,
             command=command,

@@ -1,11 +1,19 @@
 from __future__ import annotations
 
+import decimal
+from collections.abc import Callable
 from functools import lru_cache
-from typing import TYPE_CHECKING, Callable, TypeVar
+from pathlib import Path
+from typing import TYPE_CHECKING, TypeVar
+from urllib.parse import urlparse
 
 from pydantic import ValidationError
 
-from mcp_hwc.cloud_services.cli_service import CliService
+from mcp_hwc.cloud_services.cli_service import (
+    DEFAULT_TOOL_IMAGES,
+    CliService,
+    ContainerMount,
+)
 from mcp_hwc.cloud_services.obs_service import ObsService
 from mcp_hwc.cloud_services.ssh_service import SshService
 from mcp_hwc.core.config import CloudApiConfig, ObsConfig
@@ -14,8 +22,7 @@ from mcp_hwc.pricing.bss_pricing import BssPricingBackend
 from mcp_hwc.pricing.persistence import QuoteStore
 
 if TYPE_CHECKING:
-    from mcp_hwc.pricing.bss_pricing import BssPricingBackend
-    from mcp_hwc.pricing.persistence import QuoteStore
+    pass
 
 T = TypeVar("T")
 
@@ -68,6 +75,96 @@ def get_sdk_service(
     )
 
 
+def resolve_sdk_region(
+    region: str | None,
+    parameters: dict[str, object] | None,
+    endpoint: str | None,
+) -> str | None:
+    if region:
+        return region
+
+    if parameters:
+        direct_region = parameters.get("region") or parameters.get("region_id")
+        if isinstance(direct_region, str) and direct_region.strip():
+            return direct_region
+
+        body = parameters.get("body")
+        if isinstance(body, dict):
+            nested_region = body.get("region") or body.get("region_id")
+            if isinstance(nested_region, str) and nested_region.strip():
+                return nested_region
+
+    if endpoint:
+        host = urlparse(endpoint).netloc.lower()
+        parts = host.split(".")
+        if len(parts) >= 4 and parts[-2:] in (["myhuaweicloud", "com"], ["myhuaweicloud", "eu"]):
+            return parts[-3]
+
+    return None
+
+
+def get_resolved_sdk_service(
+    service_name: str,
+    api_version: str | None = None,
+    region: str | None = None,
+    project_id: str | None = None,
+    domain_id: str | None = None,
+    endpoint: str | None = None,
+) -> HuaweiCloudSdkService:
+    resolved_spec = resolve_service_spec(service_name, api_version)
+    return get_sdk_service(
+        resolved_spec.name,
+        api_version=resolved_spec.api_version,
+        region=region,
+        project_id=project_id,
+        domain_id=domain_id,
+        endpoint=endpoint,
+    )
+
+
+def execute_cli_tool(
+    tool_name: str,
+    args: list[str],
+    *,
+    execution_backend: str = "auto",
+    container_image: str | None = None,
+    env: dict[str, str] | None = None,
+    input_text: str | None = None,
+    working_directory: str | Path | None = None,
+    mounts: list[ContainerMount] | None = None,
+    network: str | None = None,
+) -> dict[str, object]:
+    cli_service = get_cli_service()
+    resolved_image = container_image or DEFAULT_TOOL_IMAGES.get(tool_name)
+    backend = cli_service.resolve_backend(
+        tool_name,
+        backend=execution_backend,
+        container_image=resolved_image,
+    )
+    if backend == "local":
+        return cli_service.execute_local(
+            tool_name,
+            args,
+            env=env,
+            input_text=input_text,
+            working_directory=working_directory,
+        )
+
+    if resolved_image is None:
+        raise ValueError(f"No default container image is configured for {tool_name}")
+
+    return cli_service.execute_container(
+        image=resolved_image,
+        entrypoint=tool_name,
+        args=args,
+        env=env,
+        input_text=input_text,
+        working_directory=working_directory,
+        mounts=mounts,
+        network=network,
+    )
+
+
 def _run_tool_call(call: Callable[[], T]) -> T:
     from mcp.server.fastmcp.exceptions import ToolError
 
@@ -91,7 +188,8 @@ def _run_tool_call(call: Callable[[], T]) -> T:
 
         error_details = "\n".join(errors)
         raise ToolError(
-            f"Invalid tool parameters provided. Please correct the following and try again:\n{error_details}"
+            "Invalid tool parameters provided. "
+            f"Please correct the following and try again:\n{error_details}"
         ) from exc
     except (
         ConfigError,
@@ -102,6 +200,7 @@ def _run_tool_call(call: Callable[[], T]) -> T:
         PricingNotAvailable,
         SshServiceError,
         ValueError,
+        decimal.InvalidOperation,
     ) as exc:
         msg = str(exc)
         # Enhance common flavor compatibility errors
@@ -113,7 +212,16 @@ def _run_tool_call(call: Callable[[], T]) -> T:
         raise ToolError(msg) from exc
 
 
+run_tool_call = _run_tool_call
+
+
 def clear_caches() -> None:
+    """Drop cached service clients so a credential/profile switch takes effect."""
+    if get_obs_service.cache_info().currsize:
+        try:
+            get_obs_service().close()
+        except Exception:  # noqa: BLE001 - best-effort cleanup, never block a switch
+            pass
     get_obs_service.cache_clear()
     get_ssh_service.cache_clear()
     get_cli_service.cache_clear()

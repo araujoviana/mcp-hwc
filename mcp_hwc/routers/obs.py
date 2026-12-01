@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Literal
 
-import mcp_hwc.server as server
+import mcp_hwc.core.service_factory as service_factory
 
 if TYPE_CHECKING:
     from mcp.server.fastmcp import FastMCP
@@ -22,7 +22,7 @@ def obs_manage_bucket(
     """
 
     def run() -> dict[str, object]:
-        svc = server.get_obs_service()
+        svc = service_factory.get_obs_service()
         if action == "list":
             return svc.list_buckets()
         if not bucket_name:
@@ -37,7 +37,7 @@ def obs_manage_bucket(
             return svc.get_bucket_location(bucket_name)
         raise ValueError(f"Unsupported action '{action}'")
 
-    return server._run_tool_call(run)
+    return service_factory._run_tool_call(run)
 
 
 def obs_manage_object(
@@ -60,7 +60,7 @@ def obs_manage_object(
     """
 
     def run() -> dict[str, object]:
-        svc = server.get_obs_service()
+        svc = service_factory.get_obs_service()
         if action == "list":
             return svc.list_objects(
                 bucket_name=bucket_name,
@@ -103,7 +103,7 @@ def obs_manage_object(
             )
         raise ValueError(f"Unsupported action '{action}'")
 
-    return server._run_tool_call(run)
+    return service_factory._run_tool_call(run)
 
 
 def obs_transfer(
@@ -121,7 +121,7 @@ def obs_transfer(
     """
 
     def run() -> dict[str, object]:
-        svc = server.get_obs_service()
+        svc = service_factory.get_obs_service()
         if action == "upload_file":
             if not source_path:
                 raise ValueError("source_path is required for action='upload_file'")
@@ -144,7 +144,7 @@ def obs_transfer(
             )
         raise ValueError(f"Unsupported action '{action}'")
 
-    return server._run_tool_call(run)
+    return service_factory._run_tool_call(run)
 
 
 def register_obs_tools(mcp: FastMCP):

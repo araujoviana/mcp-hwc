@@ -11,7 +11,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 
-import mcp_hwc.server as hwc_server
+import mcp_hwc.core.service_factory as service_factory
 from tests.evals.eval_catalog import main, run_eval
 
 _EXPECTED_METRIC_KEYS = {
@@ -150,7 +150,7 @@ def _build_compliant_mock_server() -> FastMCP:
         contains_text: Annotated[str | None, Field(description="Substring filter.")] = None,
         limit: Annotated[int, Field(description="Max logs.")] = 100,
     ) -> _LtsOutput:
-        svc = hwc_server._get_resolved_sdk_service("lts", region=region)
+        svc = service_factory.get_resolved_sdk_service("lts", region=region)
         logs_resp = svc.call_operation("list_logs", {"log_group": log_group, "limit": limit})
         logs = logs_resp.get("response", {}).get("logs", [])
         return _LtsOutput(matched_count=len(logs), logs=logs)

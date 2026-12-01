@@ -6,15 +6,11 @@ from typing import TYPE_CHECKING, Literal
 
 from mcp.server.fastmcp.exceptions import ToolError
 
+from mcp_hwc.core import service_factory
 from mcp_hwc.pricing.bss_pricing import BssAccessDenied, PricingNotAvailable
 from mcp_hwc.pricing.catalog import CLOUD_SERVICE_TYPES
 from mcp_hwc.pricing.models import ResourceDescriptor
 from mcp_hwc.pricing.tools import export_csv, export_json, export_terraform, format_text
-from mcp_hwc.server import (
-    _run_tool_call,
-    get_bss_pricing_backend,
-    get_quote_store,
-)
 
 if TYPE_CHECKING:
     from mcp.server.fastmcp import FastMCP
@@ -65,7 +61,7 @@ async def price_quote(
                 )
             )
 
-        backend = get_bss_pricing_backend()
+        backend = service_factory.get_bss_pricing_backend()
         try:
             result = await asyncio.to_thread(backend.quote, descs)
         except BssAccessDenied as exc:
@@ -75,7 +71,7 @@ async def price_quote(
         except ValueError as exc:
             raise ToolError(str(exc)) from exc
 
-        get_quote_store().save(result)
+        service_factory.get_quote_store().save(result)
         return {
             "text": format_text(result),
             **result.to_dict(),
@@ -83,28 +79,28 @@ async def price_quote(
 
     if action == "list":
         def list_quotes() -> dict[str, object]:
-            store = get_quote_store()
+            store = service_factory.get_quote_store()
             return {"quotes": store.list_quotes(limit=limit, service=service)}
 
-        return _run_tool_call(list_quotes)
+        return service_factory._run_tool_call(list_quotes)
 
     if not quote_id:
         raise ToolError(f"quote_id is required for action='{action}'")
 
     if action == "get":
         def get_quote() -> dict[str, object]:
-            store = get_quote_store()
+            store = service_factory.get_quote_store()
             result = store.get(uuid.UUID(quote_id))
             return {
                 "text": format_text(result),
                 **result.to_dict(),
             }
 
-        return _run_tool_call(get_quote)
+        return service_factory._run_tool_call(get_quote)
 
     if action == "export":
         def export() -> dict[str, object]:
-            store = get_quote_store()
+            store = service_factory.get_quote_store()
             result = store.get(uuid.UUID(quote_id))
             if format == "csv":
                 content = export_csv(result)
@@ -118,11 +114,11 @@ async def price_quote(
                 "content": content,
             }
 
-        return _run_tool_call(export)
+        return service_factory._run_tool_call(export)
 
     if action == "share":
         def share() -> dict[str, object]:
-            store = get_quote_store()
+            store = service_factory.get_quote_store()
             result = store.get(uuid.UUID(quote_id))
             services = [item.service for item in result.items]
             primary_service = services[0] if services else None
@@ -147,7 +143,7 @@ async def price_quote(
                 ),
             }
 
-        return _run_tool_call(share)
+        return service_factory._run_tool_call(share)
 
     raise ToolError(f"Unsupported action '{action}'")
 
@@ -178,7 +174,7 @@ async def price_discover(
 ) -> dict[str, object]:
     """Discover available resource types and specs for a Huawei Cloud service."""
 
-    backend = get_bss_pricing_backend()
+    backend = service_factory.get_bss_pricing_backend()
     try:
         specs = await asyncio.to_thread(
             backend.discover_specs, service, region=region, keyword=keyword

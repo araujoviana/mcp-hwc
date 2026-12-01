@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from mcp_hwc.core import profiles as profiles_core
-from mcp_hwc.server import _run_tool_call, clear_caches
+from mcp_hwc.core import service_factory
 
 if TYPE_CHECKING:
     from mcp.server.fastmcp import FastMCP
@@ -11,7 +11,7 @@ if TYPE_CHECKING:
 
 def hwc_list_profiles() -> dict[str, object]:
     """List available Huawei Cloud credential profiles (.env plus .env.<name> files) and which one is active."""
-    return _run_tool_call(profiles_core.list_profiles)
+    return service_factory._run_tool_call(profiles_core.list_profiles)
 
 
 def hwc_switch_profile(name: str) -> dict[str, object]:
@@ -19,10 +19,10 @@ def hwc_switch_profile(name: str) -> dict[str, object]:
 
     def switch() -> dict[str, object]:
         result = profiles_core.switch_profile(name)
-        clear_caches()
+        service_factory.clear_caches()
         return result
 
-    return _run_tool_call(switch)
+    return service_factory._run_tool_call(switch)
 
 
 def register_profile_tools(mcp: FastMCP):

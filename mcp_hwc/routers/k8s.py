@@ -2,8 +2,19 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Literal
 
-import mcp_hwc.server as server
 from mcp_hwc.cloud_services.cli_service import DEFAULT_TOOL_IMAGES, ContainerMount
+from mcp_hwc.core import service_factory
+from mcp_hwc.utils.local_artifacts import (
+    format_cli_value,
+    parse_json_output,
+    prepare_chart_reference,
+    prepare_helm_values_file,
+    prepare_kubeconfig_for_backend,
+    resolve_existing_path,
+    resolve_output_path,
+    serialize_kubeconfig_document,
+)
+from mcp_hwc.utils.polling import wait_for_service_value
 
 if TYPE_CHECKING:
     from mcp.server.fastmcp import FastMCP
@@ -24,7 +35,7 @@ def cce_get_kubeconfig(
         if duration <= 0:
             raise ValueError("duration must be greater than zero")
 
-        service = server._get_resolved_sdk_service(
+        service = service_factory.get_resolved_sdk_service(
             "cce",
             api_version=api_version,
             region=region,
@@ -39,12 +50,12 @@ def cce_get_kubeconfig(
             },
         )
 
-        output_path = server._resolve_output_path(
+        output_path = resolve_output_path(
             destination_path,
             prefix=f"{cluster_id[:8]}-",
             suffix=".kubeconfig.json",
         )
-        kubeconfig_text = server._serialize_kubeconfig_document(result["response"])
+        kubeconfig_text = serialize_kubeconfig_document(result["response"])
         output_path.write_text(kubeconfig_text, encoding="utf-8")
         try:
             output_path.chmod(0o600)
@@ -66,7 +77,62 @@ def cce_get_kubeconfig(
             "written": True,
         }
 
-    return server._run_tool_call(export_kubeconfig)
+    return service_factory._run_tool_call(export_kubeconfig)
+
+
+def cce_monitor_provisioning(
+    region: str,
+    resource_type: str,
+    resource_id: str,
+    cluster_id: str | None = None,
+    timeout_seconds: int = 1800,
+    project_id: str | None = None,
+    endpoint: str | None = None,
+) -> dict[str, object]:
+    """Monitor CCE cluster, node pool, or node provisioning status until ready.
+
+    Ready conditions: cluster phase == "Available"; node phase == "Active";
+    node pool phase in {"", "Active", "Synchronized"} — CCE reports a settled
+    node pool under different status spellings across API versions, so accept
+    the known ready values rather than a single hard-coded status (which made
+    the previous "Active"-only check time out on healthy pools).
+    """
+    return service_factory._run_tool_call(
+        lambda: wait_for_service_value(
+            service_factory.get_sdk_service(
+                "cce",
+                region=region,
+                project_id=project_id,
+                endpoint=endpoint,
+            ),
+            operation={
+                "cluster": "show_cluster",
+                "node_pool": "show_node_pool",
+                "node": "show_node",
+            }[resource_type],
+            parameters={
+                "cluster": {"cluster_id": resource_id},
+                "node_pool": {"cluster_id": cluster_id, "node_pool_id": resource_id},
+                "node": {"cluster_id": cluster_id, "node_id": resource_id},
+            }[resource_type],
+            response_path={
+                "cluster": "response.status.phase",
+                "node_pool": "response.status.phase",
+                "node": "response.status.phase",
+            }[resource_type],
+            expected_value={
+                "cluster": "Available",
+                "node_pool": ("", "Active", "Synchronized"),
+                "node": "Active",
+            }[resource_type],
+            match_mode={
+                "cluster": "equals",
+                "node_pool": "one_of",
+                "node": "equals",
+            }[resource_type],
+            timeout_seconds=timeout_seconds,
+        )
+    )
 
 
 def k8s_resource(
@@ -105,12 +171,12 @@ def k8s_resource(
             raise ValueError("timeout_seconds must be greater than zero")
 
         resolved_image = container_image or DEFAULT_TOOL_IMAGES.get("kubectl")
-        backend = server.get_cli_service().resolve_backend(
+        backend = service_factory.get_cli_service().resolve_backend(
             "kubectl",
             backend=execution_backend,
             container_image=resolved_image,
         )
-        kubeconfig_args, mounts = server._prepare_kubeconfig_for_backend(
+        kubeconfig_args, mounts = prepare_kubeconfig_for_backend(
             kubeconfig_path,
             context=context,
             backend=backend,
@@ -120,7 +186,7 @@ def k8s_resource(
             args_list = [*kubeconfig_args, "apply", "-f"]
             input_text = manifest
             if manifest_path:
-                resolved_manifest_path = server._resolve_existing_path(manifest_path)
+                resolved_manifest_path = resolve_existing_path(manifest_path)
                 if backend == "container":
                     mounted_manifest_path = "/tmp/mcp-hwc-manifest.yaml"
                     mounts.append(
@@ -144,7 +210,7 @@ def k8s_resource(
             if server_side:
                 args_list.append("--server-side")
 
-            result = server._execute_cli_tool(
+            result = service_factory.execute_cli_tool(
                 "kubectl",
                 args_list,
                 execution_backend=backend,
@@ -173,14 +239,14 @@ def k8s_resource(
             if field_selector:
                 args.extend(["--field-selector", field_selector])
 
-            result = server._execute_cli_tool(
+            result = service_factory.execute_cli_tool(
                 "kubectl",
                 args,
                 execution_backend=backend,
                 container_image=resolved_image,
                 mounts=mounts,
             )
-            parsed = server._parse_json_output(result["stdout"]) if output == "json" else None
+            parsed = parse_json_output(result["stdout"]) if output == "json" else None
             response_data = {
                 **result,
                 "resource_type": "kubernetes",
@@ -207,7 +273,7 @@ def k8s_resource(
             if namespace:
                 args.extend(["-n", namespace])
 
-            result = server._execute_cli_tool(
+            result = service_factory.execute_cli_tool(
                 "kubectl",
                 args,
                 execution_backend=backend,
@@ -225,7 +291,7 @@ def k8s_resource(
 
         raise ValueError(f"Unsupported action '{action}'")
 
-    return server._run_tool_call(run)
+    return service_factory._run_tool_call(run)
 
 
 def k8s_exec_logs(
@@ -260,12 +326,12 @@ def k8s_exec_logs(
             raise ValueError("tail_lines must be greater than zero")
 
         resolved_image = container_image or DEFAULT_TOOL_IMAGES.get("kubectl")
-        backend = server.get_cli_service().resolve_backend(
+        backend = service_factory.get_cli_service().resolve_backend(
             "kubectl",
             backend=execution_backend,
             container_image=resolved_image,
         )
-        kubeconfig_args, mounts = server._prepare_kubeconfig_for_backend(
+        kubeconfig_args, mounts = prepare_kubeconfig_for_backend(
             kubeconfig_path,
             context=context,
             backend=backend,
@@ -277,7 +343,7 @@ def k8s_exec_logs(
                 args.extend(["-c", container])
             args.extend(["--", "sh", "-lc", command])
 
-            result = server._execute_cli_tool(
+            result = service_factory.execute_cli_tool(
                 "kubectl",
                 args,
                 execution_backend=backend,
@@ -303,7 +369,7 @@ def k8s_exec_logs(
             if previous:
                 args.append("--previous")
 
-            result = server._execute_cli_tool(
+            result = service_factory.execute_cli_tool(
                 "kubectl",
                 args,
                 execution_backend=backend,
@@ -321,7 +387,7 @@ def k8s_exec_logs(
 
         raise ValueError(f"Unsupported action '{action}'")
 
-    return server._run_tool_call(run)
+    return service_factory._run_tool_call(run)
 
 
 def helm_action(
@@ -359,12 +425,12 @@ def helm_action(
             raise ValueError(f"chart is required for action='{action}'")
 
         resolved_image = container_image or DEFAULT_TOOL_IMAGES.get("helm")
-        backend = server.get_cli_service().resolve_backend(
+        backend = service_factory.get_cli_service().resolve_backend(
             "helm",
             backend=execution_backend,
             container_image=resolved_image,
         )
-        kubeconfig_args, mounts = server._prepare_kubeconfig_for_backend(
+        kubeconfig_args, mounts = prepare_kubeconfig_for_backend(
             kubeconfig_path,
             context=context,
             backend=backend,
@@ -377,7 +443,7 @@ def helm_action(
             if wait:
                 args.extend(["--wait", "--timeout", f"{resolved_timeout}s"])
 
-            result = server._execute_cli_tool(
+            result = service_factory.execute_cli_tool(
                 "helm",
                 args,
                 execution_backend=backend,
@@ -392,10 +458,10 @@ def helm_action(
                 "uninstalled": True,
             }
 
-        effective_chart, chart_mounts = server._prepare_chart_reference(chart, backend=backend)
+        effective_chart, chart_mounts = prepare_chart_reference(chart, backend=backend)
         mounts.extend(chart_mounts)
 
-        values_path, delete_values_file = server._prepare_helm_values_file(values, values_file)
+        values_path, delete_values_file = prepare_helm_values_file(values, values_file)
         try:
             verb = "install" if action == "install" else "upgrade"
             args = [*kubeconfig_args, verb, release_name, effective_chart]
@@ -421,9 +487,9 @@ def helm_action(
                 else:
                     args.extend(["--values", str(values_path)])
             for key, value in sorted((set_values or {}).items()):
-                args.extend(["--set", f"{key}={server._format_cli_value(value)}"])
+                args.extend(["--set", f"{key}={format_cli_value(value)}"])
 
-            result = server._execute_cli_tool(
+            result = service_factory.execute_cli_tool(
                 "helm",
                 args,
                 execution_backend=backend,
@@ -443,11 +509,12 @@ def helm_action(
             if values_path is not None and delete_values_file:
                 values_path.unlink(missing_ok=True)
 
-    return server._run_tool_call(run)
+    return service_factory._run_tool_call(run)
 
 
-def register_k8s_tools(mcp: FastMCP):
+def register_k8s_tools(mcp: FastMCP) -> None:
     mcp.tool()(cce_get_kubeconfig)
+    mcp.tool()(cce_monitor_provisioning)
     mcp.tool()(k8s_resource)
     mcp.tool()(k8s_exec_logs)
     mcp.tool()(helm_action)

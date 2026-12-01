@@ -194,11 +194,18 @@ def _offline_sdk_mocks(
     targets: list[Any] = [hwc_server]
     for mod_name in (
         "mcp_hwc.core.service_factory",
-        "mcp_hwc.routers.obs",
+        "mcp_hwc.routers.api",
+        "mcp_hwc.routers.compute",
+        "mcp_hwc.routers.containers",
         "mcp_hwc.routers.k8s",
         "mcp_hwc.routers.mrs",
+        "mcp_hwc.routers.obs",
+        "mcp_hwc.routers.observability",
         "mcp_hwc.routers.pricing",
         "mcp_hwc.routers.profiles",
+        "mcp_hwc.routers.serverless",
+        "mcp_hwc.routers.sfs",
+        "mcp_hwc.routers.ssh",
     ):
         try:
             targets.append(importlib.import_module(mod_name))
@@ -212,12 +219,18 @@ def _offline_sdk_mocks(
             patches.append((obj, attr, getattr(obj, attr)))
             setattr(obj, attr, replacement)
 
+    def _clear_all_caches() -> None:
+        for target in targets:
+            fn = getattr(target, "clear_caches", None)
+            if callable(fn):
+                fn()
+
     with _patched_env(env_overrides):
-        if hasattr(hwc_server, "clear_caches"):
-            hwc_server.clear_caches()
+        _clear_all_caches()
         try:
             for target in targets:
                 _patch(target, "_get_resolved_sdk_service", sdk_factory)
+                _patch(target, "get_resolved_sdk_service", sdk_factory)
                 _patch(target, "get_sdk_service", sdk_factory)
                 if obs_factory is not None:
                     _patch(target, "get_obs_service", obs_factory)
@@ -225,8 +238,7 @@ def _offline_sdk_mocks(
         finally:
             for obj, attr, original in reversed(patches):
                 setattr(obj, attr, original)
-            if hasattr(hwc_server, "clear_caches"):
-                hwc_server.clear_caches()
+            _clear_all_caches()
 
 
 async def _invoke_tool(
