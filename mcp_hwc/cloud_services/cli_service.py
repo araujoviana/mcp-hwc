@@ -45,6 +45,9 @@ def _sanitize_command(command: Sequence[str]) -> str:
     return " ".join(_sanitize_command_tokens(command))
 
 
+DEFAULT_CLI_TIMEOUT_SECONDS = 300
+
+
 class CliServiceError(RuntimeError):
     """Raised when a local or containerized CLI command cannot be executed."""
 
@@ -175,6 +178,7 @@ class CliService:
         env: Mapping[str, str] | None,
         input_text: str | None,
         working_directory: str | Path | None,
+        timeout: int = DEFAULT_CLI_TIMEOUT_SECONDS,
     ) -> dict[str, object]:
         cwd = None
         if working_directory is not None:
@@ -189,7 +193,13 @@ class CliService:
                 check=False,
                 cwd=cwd,
                 env={**os.environ, **env} if env else None,
+                timeout=timeout,
             )
+        except subprocess.TimeoutExpired as exc:
+            sanitized_cmd = _sanitize_command(command)
+            raise CliServiceError(
+                f"{backend.capitalize()} command timed out after {timeout}s ({sanitized_cmd})"
+            ) from exc
         except OSError as exc:
             sanitized_cmd = _sanitize_command(command)
             raise CliServiceError(

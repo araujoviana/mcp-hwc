@@ -2,158 +2,40 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from typing import TYPE_CHECKING, Literal
+from typing import Annotated, Literal
 
 from mcp.server.fastmcp.exceptions import ToolError
+from mcp.types import ToolAnnotations
+from pydantic import Field
 
 from mcp_hwc.core import service_factory
+from mcp_hwc.core.tool_registry import ToolRegistry
 from mcp_hwc.pricing.bss_pricing import BssAccessDenied, PricingNotAvailable
-from mcp_hwc.pricing.catalog import CLOUD_SERVICE_TYPES
+from mcp_hwc.pricing.catalog import CLOUD_SERVICE_TYPES, RESOURCE_TYPES
 from mcp_hwc.pricing.models import ResourceDescriptor
 from mcp_hwc.pricing.tools import export_csv, export_json, export_terraform, format_text
+from mcp_hwc.schemas.outputs import (
+    PricingQuoteDetailOutput,
+    PricingQuoteListOutput,
+    PricingQuoteOutput,
+    PricingSpecsOutput,
+)
 
-if TYPE_CHECKING:
-    from mcp.server.fastmcp import FastMCP
-
-
-async def price_quote(
-    action: Literal["create", "get", "list", "export", "share"] = "create",
-    resources: list[dict[str, object]] | None = None,
-    region: str | None = None,
-    quote_id: str | None = None,
-    format: str = "json",
-    limit: int = 20,
-    service: str | None = None,
-) -> dict[str, object]:
-    """Create, retrieve, list, export, or share a Huawei Cloud pricing quote.
-
-    action='create' (default): requires resources (list of dicts, each needing service, spec,
-    region, period_type; optional period_num, quantity, size).
-    action='get': requires quote_id. Retrieves a previously saved quote.
-    action='list': optional limit/service filter. Lists saved quotes.
-    action='export': requires quote_id; format is 'json' (default), 'csv', or 'terraform'.
-    action='share': requires quote_id. Returns a shareable calculator URL.
-    """
-
-    if action == "create":
-        if not resources:
-            raise ToolError("resources is required for action='create'")
-
-        descs = []
-        for r in resources:
-            r_region = str(r.get("region", "") or region or "")
-            if not r_region:
-                raise ToolError("region is required (per-resource or top-level)")
-
-            size = r.get("size")
-            if size is not None:
-                size = float(size)
-
-            descs.append(
-                ResourceDescriptor(
-                    service=str(r["service"]),
-                    spec=str(r["spec"]),
-                    region=r_region,
-                    period_type=str(r["period_type"]),
-                    period_num=int(r.get("period_num", 1)),
-                    quantity=int(r.get("quantity", 1)),
-                    size=size,
-                )
-            )
-
-        backend = service_factory.get_bss_pricing_backend()
-        try:
-            result = await asyncio.to_thread(backend.quote, descs)
-        except BssAccessDenied as exc:
-            raise ToolError(f"BSS pricing API access denied (CBC.0156): {exc}") from exc
-        except PricingNotAvailable as exc:
-            raise ToolError(f"BSS pricing API unavailable: {exc}") from exc
-        except ValueError as exc:
-            raise ToolError(str(exc)) from exc
-
-        service_factory.get_quote_store().save(result)
-        return {
-            "text": format_text(result),
-            **result.to_dict(),
-        }
-
-    if action == "list":
-        def list_quotes() -> dict[str, object]:
-            store = service_factory.get_quote_store()
-            return {"quotes": store.list_quotes(limit=limit, service=service)}
-
-        return service_factory._run_tool_call(list_quotes)
-
-    if not quote_id:
-        raise ToolError(f"quote_id is required for action='{action}'")
-
-    if action == "get":
-        def get_quote() -> dict[str, object]:
-            store = service_factory.get_quote_store()
-            result = store.get(uuid.UUID(quote_id))
-            return {
-                "text": format_text(result),
-                **result.to_dict(),
-            }
-
-        return service_factory._run_tool_call(get_quote)
-
-    if action == "export":
-        def export() -> dict[str, object]:
-            store = service_factory.get_quote_store()
-            result = store.get(uuid.UUID(quote_id))
-            if format == "csv":
-                content = export_csv(result)
-            elif format == "terraform":
-                content = export_terraform(result)
-            else:
-                content = export_json(result)
-            return {
-                "quote_id": quote_id,
-                "format": format,
-                "content": content,
-            }
-
-        return service_factory._run_tool_call(export)
-
-    if action == "share":
-        def share() -> dict[str, object]:
-            store = service_factory.get_quote_store()
-            result = store.get(uuid.UUID(quote_id))
-            services = [item.service for item in result.items]
-            primary_service = services[0] if services else None
-
-            if primary_service and primary_service in CLOUD_SERVICE_TYPES:
-                calculator_url = (
-                    f"https://www.huaweicloud.com/intl/en-us/pricing/calculator.html#/{primary_service}"
-                )
-                method = "calculator_service_page"
-            else:
-                calculator_url = "https://www.huaweicloud.com/intl/en-us/pricing.html"
-                method = "calculator_landing_page"
-
-            return {
-                "quote_id": quote_id,
-                "share_url": calculator_url,
-                "method": method,
-                "services": services,
-                "note": (
-                    "The URL navigates to the calculator section for the primary service. "
-                    "Quote parameters must be re-entered in the calculator."
-                ),
-            }
-
-        return service_factory._run_tool_call(share)
-
-    raise ToolError(f"Unsupported action '{action}'")
+_RO_CLOUD = ToolAnnotations(
+    readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True
+)
+_RO_LOCAL = ToolAnnotations(
+    readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False
+)
+_WRITE_CLOUD = ToolAnnotations(
+    readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True
+)
 
 
 def _catalog_fallback_specs(
     service: str,
     keyword: str | None = None,
 ) -> list[dict[str, str]]:
-    from mcp_hwc.pricing.catalog import RESOURCE_TYPES
-
     key = service.strip().lower()
     if key not in CLOUD_SERVICE_TYPES:
         return []
@@ -167,13 +49,12 @@ def _catalog_fallback_specs(
     return [entry]
 
 
-async def price_discover(
-    service: str,
-    region: str | None = None,
-    keyword: str | None = None,
-) -> dict[str, object]:
-    """Discover available resource types and specs for a Huawei Cloud service."""
-
+async def pricing_discover_specs(
+    service: Annotated[str, Field(description="Service code (e.g. ecs, rds, evs).")],
+    region: Annotated[str | None, Field(description="Optional region code or alias.")] = None,
+    keyword: Annotated[str | None, Field(description="Optional keyword filter.")] = None,
+) -> PricingSpecsOutput:
+    """Discover billable resource types and specs for a Huawei Cloud service."""
     backend = service_factory.get_bss_pricing_backend()
     try:
         specs = await asyncio.to_thread(
@@ -186,13 +67,13 @@ async def price_discover(
                 f"BSS API access denied (CBC.0156). Cannot discover specs for '{service}'. "
                 f"Known services: {', '.join(sorted(CLOUD_SERVICE_TYPES.keys()))}"
             )
-        return {
-            "service": service,
-            "region": region,
-            "specs": specs,
-            "count": len(specs),
-            "source": "catalog_fallback",
-        }
+        return PricingSpecsOutput(
+            service=service,
+            region=region,
+            specs=specs,
+            count=len(specs),
+            source="catalog_fallback",
+        )
     except PricingNotAvailable:
         raise ToolError(
             f"Pricing not available for '{service}'. "
@@ -200,14 +81,154 @@ async def price_discover(
         )
     except ValueError as exc:
         raise ToolError(str(exc)) from exc
-    return {
-        "service": service,
-        "region": region,
-        "specs": specs,
-        "count": len(specs),
-    }
+
+    return PricingSpecsOutput(
+        service=service,
+        region=region,
+        specs=specs,
+        count=len(specs),
+    )
 
 
-def register_pricing_tools(mcp: FastMCP):
-    mcp.tool()(price_quote)
-    mcp.tool()(price_discover)
+async def pricing_create_quote(
+    resources: Annotated[
+        list[dict[str, object]],
+        Field(description="Resources to price (each with service, spec, period_type, optional region/quantity/size)."),
+    ],
+    region: Annotated[
+        str | None,
+        Field(description="Default region code or alias for items omitting region."),
+    ] = None,
+) -> PricingQuoteOutput:
+    """Calculate and save a Huawei Cloud pricing quote via BSS API."""
+    if not resources:
+        raise ToolError("resources cannot be empty")
+
+    descs: list[ResourceDescriptor] = []
+    for item in resources:
+        r_region = str(item.get("region", "") or region or "")
+        if not r_region:
+            raise ToolError("region is required (per-resource or top-level)")
+        size = item.get("size")
+        if size is not None:
+            size = float(size)
+        descs.append(
+            ResourceDescriptor(
+                service=str(item["service"]),
+                spec=str(item["spec"]),
+                region=r_region,
+                period_type=str(item["period_type"]),
+                period_num=int(item.get("period_num", 1)),
+                quantity=int(item.get("quantity", 1)),
+                size=size,
+            )
+        )
+
+    backend = service_factory.get_bss_pricing_backend()
+    try:
+        result = await asyncio.to_thread(backend.quote, descs)
+    except BssAccessDenied as exc:
+        raise ToolError(f"BSS pricing API access denied (CBC.0156): {exc}") from exc
+    except PricingNotAvailable as exc:
+        raise ToolError(f"BSS pricing API unavailable: {exc}") from exc
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+
+    service_factory.get_quote_store().save(result)
+    return PricingQuoteOutput.model_validate(
+        {
+            "text": format_text(result),
+            **result.to_dict(),
+        }
+    )
+
+
+def pricing_list_quotes(
+    limit: Annotated[int, Field(description="Max quotes to list (1-200).", ge=1, le=200)] = 20,
+    service: Annotated[str | None, Field(description="Optional service name filter.")] = None,
+) -> PricingQuoteListOutput:
+    """List locally saved pricing quotes."""
+    result = service_factory._run_tool_call(
+        lambda: {"quotes": service_factory.get_quote_store().list_quotes(limit=limit, service=service)}
+    )
+    return PricingQuoteListOutput.model_validate(result)
+
+
+def pricing_get_quote(
+    quote_id: Annotated[str, Field(description="Saved quote UUID.")],
+    format: Annotated[
+        Literal["summary", "json", "csv", "terraform", "share_url"],
+        Field(description="Output format for the saved quote."),
+    ] = "summary",
+) -> PricingQuoteDetailOutput:
+    """Retrieve, export, or get a calculator URL for a saved pricing quote."""
+
+    def run() -> dict[str, object]:
+        result = service_factory.get_quote_store().get(uuid.UUID(quote_id))
+        if format == "summary":
+            return {
+                **result.to_dict(),
+                "format": "summary",
+                "text": format_text(result),
+            }
+        if format == "csv":
+            return {"quote_id": quote_id, "format": "csv", "content": export_csv(result)}
+        if format == "terraform":
+            return {
+                "quote_id": quote_id,
+                "format": "terraform",
+                "content": export_terraform(result),
+            }
+        if format == "json":
+            return {"quote_id": quote_id, "format": "json", "content": export_json(result)}
+
+        services = [item.service for item in result.items]
+        primary_service = services[0] if services else None
+        if primary_service and primary_service in CLOUD_SERVICE_TYPES:
+            calculator_url = (
+                f"https://www.huaweicloud.com/intl/en-us/pricing/calculator.html#/{primary_service}"
+            )
+            method = "calculator_service_page"
+        else:
+            calculator_url = "https://www.huaweicloud.com/intl/en-us/pricing.html"
+            method = "calculator_landing_page"
+        return {
+            "quote_id": quote_id,
+            "format": "share_url",
+            "share_url": calculator_url,
+            "method": method,
+            "services": services,
+            "note": (
+                "The URL navigates to the calculator section for the primary service. "
+                "Quote parameters must be re-entered in the calculator."
+            ),
+        }
+
+    return PricingQuoteDetailOutput.model_validate(service_factory._run_tool_call(run))
+
+
+def register_pricing_tools(registry: ToolRegistry) -> None:
+    registry.tool(
+        "pricing",
+        name="pricing_discover_specs",
+        title="Discover Pricing Specs",
+        annotations=_RO_CLOUD,
+    )(pricing_discover_specs)
+    registry.tool(
+        "pricing",
+        name="pricing_create_quote",
+        title="Create Pricing Quote",
+        annotations=_WRITE_CLOUD,
+    )(pricing_create_quote)
+    registry.tool(
+        "pricing",
+        name="pricing_list_quotes",
+        title="List Saved Quotes",
+        annotations=_RO_LOCAL,
+    )(pricing_list_quotes)
+    registry.tool(
+        "pricing",
+        name="pricing_get_quote",
+        title="Get or Export Quote",
+        annotations=_RO_LOCAL,
+    )(pricing_get_quote)

@@ -39,7 +39,7 @@ def test_discarded_generated_password_adds_recovery_next_step(patched_ecs) -> No
     notes = _credential_notes(result)
     assert len(notes) == 1
     assert "SSH login will not work" in notes[0]
-    assert "huaweicloud_call_operation" in notes[0]
+    assert "api_write" in notes[0]
     assert "password" not in result["login"]
 
 

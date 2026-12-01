@@ -1,153 +1,318 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Literal
+from typing import Annotated
 
-import mcp_hwc.core.service_factory as service_factory
+from mcp.types import ToolAnnotations
+from pydantic import Field
 
-if TYPE_CHECKING:
-    from mcp.server.fastmcp import FastMCP
+from mcp_hwc.core import service_factory
+from mcp_hwc.core.tool_registry import ToolRegistry
+from mcp_hwc.schemas.outputs import (
+    BucketListOutput,
+    BucketMutationOutput,
+    ObjectDownloadOutput,
+    ObjectGetOutput,
+    ObjectListOutput,
+    ObjectMutationOutput,
+)
+
+_RO_CLOUD = ToolAnnotations(
+    readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True
+)
+_WRITE_IDEMPOTENT_CLOUD = ToolAnnotations(
+    readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=True
+)
+_DESTRUCTIVE_IDEMPOTENT_CLOUD = ToolAnnotations(
+    readOnlyHint=False, destructiveHint=True, idempotentHint=True, openWorldHint=True
+)
 
 
-def obs_manage_bucket(
-    action: Literal["list", "create", "delete", "head", "get_location"],
-    bucket_name: str | None = None,
-    region: str | None = None,
-) -> dict[str, object]:
-    """Manage OBS buckets.
-
-    action='list': lists all buckets, no other params needed.
-    action='create'/'delete'/'head': requires bucket_name; region is only used by 'create'
-    (region code or alias like 'santiago').
-    action='get_location': requires bucket_name, returns the bucket's region.
-    """
+def obs_list_buckets(
+    bucket_name: Annotated[
+        str | None,
+        Field(description="Check one bucket instead of listing all."),
+    ] = None,
+) -> BucketListOutput:
+    """List OBS buckets or inspect one bucket's existence and region."""
 
     def run() -> dict[str, object]:
         svc = service_factory.get_obs_service()
-        if action == "list":
-            return svc.list_buckets()
         if not bucket_name:
-            raise ValueError(f"bucket_name is required for action='{action}'")
-        if action == "create":
-            return svc.create_bucket(bucket_name=bucket_name, region=region)
-        if action == "delete":
-            return svc.delete_bucket(bucket_name=bucket_name, region=region)
-        if action == "head":
-            return svc.head_bucket(bucket_name=bucket_name, region=region)
-        if action == "get_location":
-            return svc.get_bucket_location(bucket_name)
-        raise ValueError(f"Unsupported action '{action}'")
+            return svc.list_buckets()
+        head = svc.head_bucket(bucket_name=bucket_name)
+        return {
+            "bucket_count": 1,
+            "endpoint": head.get("endpoint"),
+            "buckets": [
+                {
+                    "name": bucket_name,
+                    "location": head.get("region"),
+                    "endpoint": head.get("endpoint"),
+                }
+            ],
+        }
 
-    return service_factory._run_tool_call(run)
+    return BucketListOutput.model_validate(service_factory._run_tool_call(run))
 
 
-def obs_manage_object(
-    action: Literal["list", "get_text", "head", "put_text", "delete"],
-    bucket_name: str,
-    object_key: str | None = None,
-    prefix: str | None = None,
-    max_keys: int = 100,
-    marker: str | None = None,
-    content: str | None = None,
-    encoding: str = "utf-8",
-    version_id: str | None = None,
-    region: str | None = None,
-) -> dict[str, object]:
-    """Manage OBS objects within a bucket.
+def obs_create_bucket(
+    bucket_name: Annotated[
+        str,
+        Field(description="Globally unique bucket name."),
+    ],
+    region: Annotated[
+        str,
+        Field(description="Region code or alias."),
+    ],
+) -> BucketMutationOutput:
+    """Create a new OBS bucket in the specified region."""
+    result = service_factory._run_tool_call(
+        lambda: service_factory.get_obs_service().create_bucket(
+            bucket_name=bucket_name,
+            region=region,
+        )
+    )
+    return BucketMutationOutput.model_validate(result)
 
-    action='list': requires bucket_name; optional prefix/max_keys/marker to page through results.
-    action='get_text'/'head'/'delete': requires bucket_name + object_key.
-    action='put_text': requires bucket_name + object_key + content (uploads text content).
-    """
+
+def obs_list_objects(
+    bucket_name: Annotated[
+        str,
+        Field(description="Bucket name."),
+    ],
+    prefix: Annotated[
+        str | None,
+        Field(description="Key prefix filter."),
+    ] = None,
+    max_keys: Annotated[
+        int,
+        Field(description="Max keys (1-1000).", ge=1, le=1000),
+    ] = 100,
+    marker: Annotated[
+        str | None,
+        Field(description="Pagination marker."),
+    ] = None,
+    region: Annotated[
+        str | None,
+        Field(description="Region override."),
+    ] = None,
+) -> ObjectListOutput:
+    """List objects in an OBS bucket with optional prefix and pagination."""
+    result = service_factory._run_tool_call(
+        lambda: service_factory.get_obs_service().list_objects(
+            bucket_name=bucket_name,
+            prefix=prefix,
+            max_keys=max_keys,
+            marker=marker,
+            region=region,
+        )
+    )
+    return ObjectListOutput.model_validate(result)
+
+
+def obs_get_object(
+    bucket_name: Annotated[
+        str,
+        Field(description="Bucket name."),
+    ],
+    object_key: Annotated[
+        str,
+        Field(description="Object key."),
+    ],
+    include_content: Annotated[
+        bool,
+        Field(description="Include UTF-8 text (false=metadata only)."),
+    ] = True,
+    version_id: Annotated[
+        str | None,
+        Field(description="Object version ID."),
+    ] = None,
+    region: Annotated[
+        str | None,
+        Field(description="Region override."),
+    ] = None,
+) -> ObjectGetOutput:
+    """Read text content or metadata of an OBS object without writing local files."""
 
     def run() -> dict[str, object]:
         svc = service_factory.get_obs_service()
-        if action == "list":
-            return svc.list_objects(
-                bucket_name=bucket_name,
-                prefix=prefix,
-                max_keys=max_keys,
-                marker=marker,
-                region=region,
-            )
-        if not object_key:
-            raise ValueError(f"object_key is required for action='{action}'")
-        if action == "get_text":
-            return svc.get_object_text(
-                bucket_name=bucket_name,
-                object_key=object_key,
-                encoding=encoding,
-                region=region,
-            )
-        if action == "head":
+        if not include_content:
             return svc.head_object(
                 bucket_name=bucket_name,
                 object_key=object_key,
                 version_id=version_id,
                 region=region,
             )
-        if action == "put_text":
-            if content is None:
-                raise ValueError("content is required for action='put_text'")
-            return svc.put_text_object(
+        raw = svc.get_object_text(
+            bucket_name=bucket_name,
+            object_key=object_key,
+            region=region,
+        )
+        return {
+            "bucket": raw.get("bucket", bucket_name),
+            "key": raw.get("key", object_key),
+            "content": raw.get("text"),
+            "content_length": raw.get("size_bytes"),
+        }
+
+    return ObjectGetOutput.model_validate(service_factory._run_tool_call(run))
+
+
+def obs_put_object(
+    bucket_name: Annotated[
+        str,
+        Field(description="Bucket name."),
+    ],
+    object_key: Annotated[
+        str | None,
+        Field(description="Key (defaults to filename for source_path)."),
+    ] = None,
+    content: Annotated[
+        str | None,
+        Field(description="Inline text (exclusive with source_path)."),
+    ] = None,
+    source_path: Annotated[
+        str | None,
+        Field(description="Local file path (exclusive with content)."),
+    ] = None,
+    region: Annotated[
+        str | None,
+        Field(description="Region override."),
+    ] = None,
+) -> ObjectMutationOutput:
+    """Upload inline text or a local file to an OBS bucket (overwrites existing key)."""
+
+    def run() -> dict[str, object]:
+        if (content is None and source_path is None) or (
+            content is not None and source_path is not None
+        ):
+            raise ValueError("Provide exactly one of content or source_path")
+        svc = service_factory.get_obs_service()
+        if source_path is not None:
+            res = svc.upload_file(
                 bucket_name=bucket_name,
+                source_path=source_path,
                 object_key=object_key,
-                content=content,
                 region=region,
             )
-        if action == "delete":
+            return {**res, "uploaded": True}
+        if not object_key:
+            raise ValueError("object_key is required when uploading inline content")
+        res = svc.put_text_object(
+            bucket_name=bucket_name,
+            object_key=object_key,
+            content=content,
+            region=region,
+        )
+        return {**res, "uploaded": True}
+
+    return ObjectMutationOutput.model_validate(service_factory._run_tool_call(run))
+
+
+def obs_download_object(
+    bucket_name: Annotated[
+        str,
+        Field(description="Bucket name."),
+    ],
+    object_key: Annotated[
+        str,
+        Field(description="Object key."),
+    ],
+    destination_path: Annotated[
+        str,
+        Field(description="Local path to write."),
+    ],
+    region: Annotated[
+        str | None,
+        Field(description="Region override."),
+    ] = None,
+) -> ObjectDownloadOutput:
+    """Download an OBS object to a local file path."""
+    result = service_factory._run_tool_call(
+        lambda: service_factory.get_obs_service().download_object(
+            bucket_name=bucket_name,
+            object_key=object_key,
+            destination_path=destination_path,
+            region=region,
+        )
+    )
+    return ObjectDownloadOutput.model_validate(result)
+
+
+def obs_delete_resource(
+    bucket_name: Annotated[
+        str,
+        Field(description="Bucket name."),
+    ],
+    object_key: Annotated[
+        str | None,
+        Field(description="Object key (omit to delete empty bucket)."),
+    ] = None,
+    version_id: Annotated[
+        str | None,
+        Field(description="Object version ID."),
+    ] = None,
+    region: Annotated[
+        str | None,
+        Field(description="Region override."),
+    ] = None,
+) -> BucketMutationOutput:
+    """Permanently delete an OBS object or an empty OBS bucket."""
+
+    def run() -> dict[str, object]:
+        svc = service_factory.get_obs_service()
+        if object_key:
             return svc.delete_object(
                 bucket_name=bucket_name,
                 object_key=object_key,
                 version_id=version_id,
                 region=region,
             )
-        raise ValueError(f"Unsupported action '{action}'")
+        return svc.delete_bucket(bucket_name=bucket_name, region=region)
 
-    return service_factory._run_tool_call(run)
-
-
-def obs_transfer(
-    action: Literal["upload_file", "download_object"],
-    bucket_name: str,
-    object_key: str | None = None,
-    source_path: str | None = None,
-    destination_path: str | None = None,
-    region: str | None = None,
-) -> dict[str, object]:
-    """Transfer files between local disk and OBS.
-
-    action='upload_file': requires bucket_name + source_path; object_key defaults to the file name.
-    action='download_object': requires bucket_name + object_key + destination_path.
-    """
-
-    def run() -> dict[str, object]:
-        svc = service_factory.get_obs_service()
-        if action == "upload_file":
-            if not source_path:
-                raise ValueError("source_path is required for action='upload_file'")
-            return svc.upload_file(
-                bucket_name=bucket_name,
-                source_path=source_path,
-                object_key=object_key,
-                region=region,
-            )
-        if action == "download_object":
-            if not object_key or not destination_path:
-                raise ValueError(
-                    "object_key and destination_path are required for action='download_object'"
-                )
-            return svc.download_object(
-                bucket_name=bucket_name,
-                object_key=object_key,
-                destination_path=destination_path,
-                region=region,
-            )
-        raise ValueError(f"Unsupported action '{action}'")
-
-    return service_factory._run_tool_call(run)
+    return BucketMutationOutput.model_validate(service_factory._run_tool_call(run))
 
 
-def register_obs_tools(mcp: FastMCP):
-    mcp.tool()(obs_manage_bucket)
-    mcp.tool()(obs_manage_object)
-    mcp.tool()(obs_transfer)
+def register_obs_tools(registry: ToolRegistry) -> None:
+    registry.tool(
+        "storage",
+        name="obs_list_buckets",
+        title="List OBS Buckets",
+        annotations=_RO_CLOUD,
+    )(obs_list_buckets)
+    registry.tool(
+        "storage",
+        name="obs_create_bucket",
+        title="Create OBS Bucket",
+        annotations=_WRITE_IDEMPOTENT_CLOUD,
+    )(obs_create_bucket)
+    registry.tool(
+        "storage",
+        name="obs_list_objects",
+        title="List OBS Objects",
+        annotations=_RO_CLOUD,
+    )(obs_list_objects)
+    registry.tool(
+        "storage",
+        name="obs_get_object",
+        title="Get OBS Object",
+        annotations=_RO_CLOUD,
+    )(obs_get_object)
+    registry.tool(
+        "storage",
+        name="obs_put_object",
+        title="Upload OBS Object",
+        annotations=_DESTRUCTIVE_IDEMPOTENT_CLOUD,
+    )(obs_put_object)
+    registry.tool(
+        "storage",
+        name="obs_download_object",
+        title="Download OBS Object",
+        annotations=_DESTRUCTIVE_IDEMPOTENT_CLOUD,
+    )(obs_download_object)
+    registry.tool(
+        "storage",
+        name="obs_delete_resource",
+        title="Delete OBS Resource",
+        annotations=_DESTRUCTIVE_IDEMPOTENT_CLOUD,
+    )(obs_delete_resource)

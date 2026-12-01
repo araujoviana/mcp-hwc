@@ -1,17 +1,26 @@
 from __future__ import annotations
 
-import os
 import time
-from typing import TYPE_CHECKING
+from typing import Annotated, Literal
+
+from mcp.types import ToolAnnotations
+from pydantic import Field
 
 from mcp_hwc.core import service_factory
-from mcp_hwc.core.defaults import resolve_service_defaults
 from mcp_hwc.core.errors import HelperToolError
 from mcp_hwc.core.response_compaction import DEFAULT_MAX_ITEMS, slim_call_result
+from mcp_hwc.core.sdk_classification import classify_operation
 from mcp_hwc.core.sdk_service import (
-    SERVICE_SPECS,
     list_supported_services,
-    summarize_service_capabilities,
+    resolve_service_spec,
+)
+from mcp_hwc.core.tool_registry import ToolRegistry
+from mcp_hwc.schemas.outputs import (
+    ApiCallOutput,
+    OperationDescribeOutput,
+    OperationListOutput,
+    ServiceListOutput,
+    WaitConditionOutput,
 )
 from mcp_hwc.utils.polling import (
     DEFAULT_POLL_INTERVAL_SECONDS,
@@ -22,174 +31,303 @@ from mcp_hwc.utils.polling import (
     wait_for_service_value,
 )
 
-if TYPE_CHECKING:
-    from mcp.server.fastmcp import FastMCP
-
-_GENERATED_SERVICE_TOOL_ENV = "MCP_HWC_ENABLE_SERVICE_TOOLS"
-
-
-def _generated_service_tool_enabled(service_name: str) -> bool:
-    configured = os.getenv(_GENERATED_SERVICE_TOOL_ENV, "").strip().lower()
-    if not configured:
-        return False
-    if configured in {"*", "all"}:
-        return True
-    enabled = {item.strip().lower() for item in configured.split(",") if item.strip()}
-    return service_name in enabled
+_RO_LOCAL = ToolAnnotations(
+    readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False
+)
+_RO_CLOUD = ToolAnnotations(
+    readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True
+)
+_DESTRUCTIVE_CLOUD = ToolAnnotations(
+    readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=True
+)
 
 
-def _list_supported_services_for_mcp(query: str | None = None) -> dict[str, object]:
-    result = list_supported_services(query=query)
-    for service in result.get("services", []):
-        if not isinstance(service, dict):
-            continue
-        service_name = service.get("service")
-        if isinstance(service_name, str) and not _generated_service_tool_enabled(service_name):
+def api_list_services(
+    query: Annotated[
+        str | None,
+        Field(description="Filter by service name or alias."),
+    ] = None,
+) -> ServiceListOutput:
+    """List supported Huawei Cloud services (194 SDKs), aliases, and API versions."""
+
+    def run() -> dict[str, object]:
+        result = list_supported_services(query=query)
+        for service in result.get("services", []):
+            if not isinstance(service, dict):
+                continue
             service["service_tools"] = []
-        if service_name == "ecs":
-            service["workflow_tools"] = ["ecs_create_vm"]
-        if not query:
-            service.pop("implementation", None)
-            service.pop("sdk_package_root", None)
-    result["tooling_notes"] = [
-        "Generic SDK tools available for every service: huaweicloud_list_operations, huaweicloud_describe_operation, huaweicloud_call_operation.",
-        "Generated per-service SDK tools are hidden from the MCP catalog by default to save tokens.",
-        f"Set {_GENERATED_SERVICE_TOOL_ENV}=all or a comma-separated service allowlist to expose them.",
-        "Prefer workflow_tools when present; use generic_sdk_tools for uncommon operations.",
-    ]
-    return result
+            if service.get("service") == "ecs":
+                service["workflow_tools"] = ["ecs_create_vm", "ecs_list_flavors"]
+            if not query:
+                service.pop("implementation", None)
+                service.pop("sdk_package_root", None)
+        result["tooling_notes"] = [
+            "Inspect operations with api_list_operations and api_describe_operation.",
+            "Use api_read for verified read-only SDK calls and api_write for mutations.",
+        ]
+        return result
+
+    return ServiceListOutput.model_validate(service_factory._run_tool_call(run))
 
 
-def huaweicloud_list_services(query: str | None = None) -> dict[str, object]:
-    """List supported Huawei Cloud services, aliases, API versions, and provisioning hints."""
-    return service_factory._run_tool_call(lambda: _list_supported_services_for_mcp(query=query))
+def api_list_operations(
+    service: Annotated[
+        str,
+        Field(description="Service name or alias (e.g. vpc, iam, rds)."),
+    ],
+    query: Annotated[
+        str | None,
+        Field(description="Filter operation names."),
+    ] = None,
+    access_level: Annotated[
+        Literal["all", "read", "write", "destructive"],
+        Field(description="Filter by access level."),
+    ] = "all",
+    limit: Annotated[
+        int,
+        Field(description="Max results (1-500).", ge=1, le=500),
+    ] = 100,
+    offset: Annotated[
+        int,
+        Field(description="Pagination offset.", ge=0),
+    ] = 0,
+    api_version: Annotated[
+        str | None,
+        Field(description="API version override."),
+    ] = None,
+) -> OperationListOutput:
+    """List SDK operations and capability counts for any Huawei Cloud service."""
 
+    def run() -> dict[str, object]:
+        if not 1 <= limit <= 500:
+            raise ValueError("limit must be between 1 and 500")
+        if offset < 0:
+            raise ValueError("offset must be zero or greater")
 
-def huaweicloud_summarize_capabilities(
-    service_name: str,
-    focus: str | None = None,
-    api_version: str | None = None,
-) -> dict[str, object]:
-    """Summarize the SDK capabilities of a supported Huawei Cloud service."""
-    return service_factory._run_tool_call(
-        lambda: summarize_service_capabilities(
-            service_name=service_name,
-            api_version=api_version,
-            focus=focus,
+        resolved_spec = resolve_service_spec(service, api_version)
+        sdk_svc = service_factory.get_sdk_service(
+            resolved_spec.name,
+            api_version=resolved_spec.api_version,
         )
-    )
+        all_ops = sdk_svc._operations()
+        query_text = query.strip().lower() if query else None
+
+        summary = {"read": 0, "write": 0, "destructive": 0}
+        matched: list[dict[str, str]] = []
+        for op_name in all_ops:
+            cls = classify_operation(
+                resolved_spec.name,
+                resolved_spec.api_version,
+                resolved_spec.client_class,
+                op_name,
+            )
+            summary[cls.access_level] += 1
+            if query_text and query_text not in op_name.lower():
+                continue
+            if access_level != "all" and cls.access_level != access_level:
+                continue
+            matched.append(
+                {
+                    "name": op_name,
+                    "access_level": cls.access_level,
+                    "http_method": cls.http_method,
+                }
+            )
+
+        page = matched[offset : offset + limit]
+        return {
+            "service": resolved_spec.name,
+            "api_version": resolved_spec.api_version,
+            "total_count": len(matched),
+            "returned_count": len(page),
+            "offset": offset,
+            "limit": limit,
+            "summary": summary,
+            "operations": page,
+        }
+
+    return OperationListOutput.model_validate(service_factory._run_tool_call(run))
 
 
-def huaweicloud_resolve_defaults(
-    service_name: str,
-    region: str | None = None,
-    intent: str = "small",
-    exposure: str = "auto",
-) -> dict[str, object]:
-    """Resolve least-input provisioning defaults for a supported Huawei Cloud service."""
-    return service_factory._run_tool_call(
-        lambda: resolve_service_defaults(
-            service_name,
-            region=region,
-            intent=intent,
-            exposure=exposure,
+def api_describe_operation(
+    service: Annotated[
+        str,
+        Field(description="Service name or alias."),
+    ],
+    operation: Annotated[
+        str,
+        Field(description="SDK operation name."),
+    ],
+    api_version: Annotated[
+        str | None,
+        Field(description="API version override."),
+    ] = None,
+    dense_only: Annotated[
+        bool,
+        Field(description="Compact signature only (false for full schema)."),
+    ] = True,
+) -> OperationDescribeOutput:
+    """Inspect request schema, HTTP method, and access level for an SDK operation."""
+
+    def run() -> dict[str, object]:
+        resolved_spec = resolve_service_spec(service, api_version)
+        sdk_svc = service_factory.get_sdk_service(
+            resolved_spec.name,
+            api_version=resolved_spec.api_version,
         )
-    )
-
-
-def huaweicloud_list_operations(
-    service_name: str,
-    query: str | None = None,
-    limit: int = 100,
-    offset: int = 0,
-    api_version: str | None = None,
-) -> dict[str, object]:
-    """List SDK operations for any supported Huawei Cloud service or alias."""
-    return service_factory._run_tool_call(
-        lambda: service_factory.get_resolved_sdk_service(
-            service_name,
-            api_version=api_version,
-        ).list_operations(
-            query=query,
-            limit=limit,
-            offset=offset,
-        )
-    )
-
-
-def huaweicloud_describe_operation(
-    service_name: str,
-    operation: str,
-    api_version: str | None = None,
-    max_depth: int = 4,
-    dense_only: bool = True,
-) -> dict[str, object]:
-    """Describe the request schema for any supported Huawei Cloud service operation.
-
-    By default returns only the compact `dense_signature` TypeScript interface (fully
-    expanded regardless of `max_depth`). Set `dense_only=False` to also include the raw
-    nested `request_schema` AST and `request_template`, whose size `max_depth` bounds
-    (useful for debugging or programmatic consumption)."""
-    return service_factory._run_tool_call(
-        lambda: service_factory.get_resolved_sdk_service(
-            service_name,
-            api_version=api_version,
-        ).describe_operation(
+        described = sdk_svc.describe_operation(
             operation=operation,
-            max_depth=max_depth,
+            max_depth=4,
             dense_only=dense_only,
         )
-    )
+        normalized_op = str(described["operation"])
+        cls = classify_operation(
+            resolved_spec.name,
+            resolved_spec.api_version,
+            resolved_spec.client_class,
+            normalized_op,
+        )
+        described["http_method"] = cls.http_method
+        described["access_level"] = cls.access_level
+        described["recommended_tool"] = cls.recommended_tool
+        return described
+
+    return OperationDescribeOutput.model_validate(service_factory._run_tool_call(run))
 
 
-def huaweicloud_call_operation(
+def _resolve_classification(
     service_name: str,
     operation: str,
-    parameters: dict[str, object] | None = None,
-    region: str | None = None,
-    project_id: str | None = None,
-    domain_id: str | None = None,
-    endpoint: str | None = None,
-    api_version: str | None = None,
-    wait_for_completion: bool = False,
-    timeout_seconds: int = 1200,
-    fields: list[str] | None = None,
-    verbose: bool = False,
-    max_items: int = DEFAULT_MAX_ITEMS,
-) -> dict[str, object]:
-    """Execute any supported Huawei Cloud SDK operation using a service name or alias.
+    api_version: str | None,
+    sdk_svc: object,
+) -> tuple[str, str, object]:
+    spec = getattr(sdk_svc, "_spec", None)
+    if spec is not None and hasattr(spec, "client_class"):
+        resolved_name = spec.name
+        resolved_ver = spec.api_version
+        client_class = spec.client_class
+    else:
+        resolved = resolve_service_spec(service_name, api_version)
+        resolved_name = resolved.name
+        resolved_ver = resolved.api_version
+        client_class = resolved.client_class
 
-    Pass `fields` (e.g. ["id", "name", "status"]) to project the response down to just
-    those keys, cutting response size for large list/show operations.
-    By default the result is slimmed: envelope metadata is dropped, null/empty values are
-    stripped, and lists are capped at `max_items` (0 = no cap) with a `_truncated` hint.
-    Pass `verbose=True` for the full unmodified result."""
+    normalized_op = operation.strip()
+    if not normalized_op:
+        raise ValueError("operation cannot be empty")
+    cls = classify_operation(resolved_name, resolved_ver, client_class, normalized_op)
+    return resolved_name, normalized_op, cls
 
-    def call_and_maybe_wait() -> dict[str, object]:
+
+def api_read(
+    service: Annotated[
+        str,
+        Field(description="Service name or alias."),
+    ],
+    operation: Annotated[
+        str,
+        Field(description="Read-only SDK operation."),
+    ],
+    region: Annotated[
+        str | None,
+        Field(description="Region code or alias."),
+    ] = None,
+    parameters: Annotated[
+        dict[str, object] | None,
+        Field(description="Operation parameters."),
+    ] = None,
+    fields: Annotated[
+        list[str] | None,
+        Field(description="Response paths to project."),
+    ] = None,
+    max_items: Annotated[
+        int,
+        Field(description="Max list items (0=unlimited).", ge=0),
+    ] = DEFAULT_MAX_ITEMS,
+    api_version: Annotated[
+        str | None,
+        Field(description="API version override."),
+    ] = None,
+) -> ApiCallOutput:
+    """Execute a verified read-only Huawei Cloud SDK operation (fail-closed)."""
+
+    def run() -> dict[str, object]:
         resolved_service = service_factory.get_resolved_sdk_service(
-            service_name,
+            service,
             api_version=api_version,
-            region=service_factory.resolve_sdk_region(region, parameters, endpoint),
-            project_id=project_id,
-            domain_id=domain_id,
-            endpoint=endpoint,
+            region=service_factory.resolve_sdk_region(region, parameters, None),
+        )
+        svc_name, normalized_op, cls = _resolve_classification(
+            service, operation, api_version, resolved_service
+        )
+        if cls.access_level != "read":
+            raise ValueError(
+                f"Operation '{svc_name}.{normalized_op}' is classified as {cls.access_level} "
+                f"({cls.http_method}) and is blocked by api_read. Use api_write instead."
+            )
+
+        result = resolved_service.call_operation(
+            operation=normalized_op,
+            parameters=parameters,
+            fields=fields,
+        )
+        return slim_call_result(result, verbose=False, max_items=max_items)
+
+    return ApiCallOutput.model_validate(service_factory._run_tool_call(run))
+
+
+def api_write(
+    service: Annotated[
+        str,
+        Field(description="Service name or alias."),
+    ],
+    operation: Annotated[
+        str,
+        Field(description="Mutating or destructive SDK operation."),
+    ],
+    region: Annotated[
+        str | None,
+        Field(description="Region code or alias."),
+    ] = None,
+    parameters: Annotated[
+        dict[str, object] | None,
+        Field(description="Operation parameters."),
+    ] = None,
+    wait_for_completion: Annotated[
+        bool,
+        Field(description="Poll returned job_id until done."),
+    ] = False,
+    fields: Annotated[
+        list[str] | None,
+        Field(description="Response paths to project."),
+    ] = None,
+    api_version: Annotated[
+        str | None,
+        Field(description="API version override."),
+    ] = None,
+) -> ApiCallOutput:
+    """Execute a state-changing or destructive Huawei Cloud SDK operation."""
+
+    def run() -> dict[str, object]:
+        resolved_service = service_factory.get_resolved_sdk_service(
+            service,
+            api_version=api_version,
+            region=service_factory.resolve_sdk_region(region, parameters, None),
         )
         result = resolved_service.call_operation(
             operation=operation,
             parameters=parameters,
             fields=fields,
         )
-
         if not wait_for_completion:
-            return slim_call_result(result, verbose=verbose, max_items=max_items)
+            return slim_call_result(result, verbose=False, max_items=DEFAULT_MAX_ITEMS)
 
         response_body = result.get("response") or {}
         job_id = response_body.get("job_id") or response_body.get("jobId")
-
         if not job_id:
-            return slim_call_result(result, verbose=verbose, max_items=max_items)
+            return slim_call_result(result, verbose=False, max_items=DEFAULT_MAX_ITEMS)
 
-        return wait_for_service_value(
+        waited = wait_for_service_value(
             resolved_service,
             operation="show_job"
             if "show_job" in resolved_service._operations()
@@ -197,43 +335,63 @@ def huaweicloud_call_operation(
             parameters={"job_id": job_id},
             response_path="response.status",
             expected_value="SUCCESS",
-            timeout_seconds=timeout_seconds,
+            timeout_seconds=1200,
         )
+        return slim_call_result(waited, verbose=False, max_items=DEFAULT_MAX_ITEMS)
 
-    return service_factory._run_tool_call(call_and_maybe_wait)
+    return ApiCallOutput.model_validate(service_factory._run_tool_call(run))
 
 
-def huaweicloud_wait_for_condition(
-    service_name: str,
-    operation: str,
-    response_path: str,
-    expected_value: object | None = None,
-    match_mode: str | None = None,
-    parameters: dict[str, object] | None = None,
-    region: str | None = None,
-    project_id: str | None = None,
-    domain_id: str | None = None,
-    endpoint: str | None = None,
-    api_version: str | None = None,
-    timeout_seconds: int = 1200,
-    interval_seconds: int = DEFAULT_POLL_INTERVAL_SECONDS,
-) -> dict[str, object]:
-    """Poll a Huawei Cloud SDK operation until a response field matches a condition."""
+def api_wait_condition(
+    service: Annotated[
+        str,
+        Field(description="Service name or alias."),
+    ],
+    operation: Annotated[
+        str,
+        Field(description="Read-only operation to poll."),
+    ],
+    response_path: Annotated[
+        str,
+        Field(description="Dotted path (e.g. response.status)."),
+    ],
+    region: Annotated[
+        str | None,
+        Field(description="Region code or alias."),
+    ] = None,
+    expected_value: Annotated[
+        object | None,
+        Field(description="Target value (omit for truthy)."),
+    ] = None,
+    parameters: Annotated[
+        dict[str, object] | None,
+        Field(description="Polled operation parameters."),
+    ] = None,
+    timeout_seconds: Annotated[
+        int,
+        Field(description="Timeout in seconds.", ge=1, le=3600),
+    ] = 1200,
+) -> WaitConditionOutput:
+    """Poll a read-only Huawei Cloud SDK operation until a condition matches."""
 
-    def wait_for_condition() -> dict[str, object]:
+    def run() -> dict[str, object]:
         if timeout_seconds <= 0:
             raise ValueError("timeout_seconds must be greater than zero")
-        effective_interval = resolve_poll_interval(interval_seconds)
+        effective_interval = resolve_poll_interval(DEFAULT_POLL_INTERVAL_SECONDS)
+        resolved_mode = "truthy" if expected_value is None else "equals"
 
-        resolved_mode = match_mode or ("truthy" if expected_value is None else "equals")
         resolved_service = service_factory.get_resolved_sdk_service(
-            service_name,
-            api_version=api_version,
-            region=service_factory.resolve_sdk_region(region, parameters, endpoint),
-            project_id=project_id,
-            domain_id=domain_id,
-            endpoint=endpoint,
+            service,
+            region=service_factory.resolve_sdk_region(region, parameters, None),
         )
+        svc_name, normalized_op, cls = _resolve_classification(
+            service, operation, None, resolved_service
+        )
+        if cls.access_level != "read":
+            raise ValueError(
+                f"Operation '{svc_name}.{normalized_op}' is classified as {cls.access_level} "
+                f"({cls.http_method}) and cannot be polled by api_wait_condition."
+            )
 
         deadline = time.monotonic() + timeout_seconds
         attempts = 0
@@ -245,7 +403,7 @@ def huaweicloud_wait_for_condition(
         while True:
             attempts += 1
             last_result = resolved_service.call_operation(
-                operation=operation,
+                operation=normalized_op,
                 parameters=parameters,
             )
             try:
@@ -262,9 +420,9 @@ def huaweicloud_wait_for_condition(
                 ):
                     return {
                         "service": last_result["service"],
-                        "operation": operation,
-                        "region": last_result["region"],
-                        "endpoint": last_result["endpoint"],
+                        "operation": normalized_op,
+                        "region": last_result.get("region"),
+                        "endpoint": last_result.get("endpoint"),
                         "response_path": response_path,
                         "match_mode": resolved_mode,
                         "expected_value": expected_value,
@@ -274,117 +432,57 @@ def huaweicloud_wait_for_condition(
                         "value": last_value,
                         "last_result": last_result,
                     }
+                if str(last_value).upper() in {"FAIL", "FAILED", "ERROR"} and (
+                    expected_value is None or str(last_value).upper() != str(expected_value).upper()
+                ):
+                    raise HelperToolError(
+                        f"Operation {svc_name}.{normalized_op} entered terminal failure state: {last_value!r}"
+                    )
 
             if time.monotonic() >= deadline:
                 detail = last_error or f"last value: {last_value!r}"
                 raise HelperToolError(
-                    f"Timed out waiting for {service_name}.{operation} {response_path} with match_mode={resolved_mode}; {detail}"
+                    f"Timed out waiting for {svc_name}.{normalized_op} {response_path}; {detail}"
                 )
             sleep_before_next_poll(deadline, effective_interval)
 
-    return service_factory._run_tool_call(wait_for_condition)
+    return WaitConditionOutput.model_validate(service_factory._run_tool_call(run))
 
 
-def make_generated_sdk_tools(service_name: str) -> tuple[object, object, object]:
-    """Build the temporary per-service SDK tools on demand (Stage 2 compat only)."""
-
-    def list_operations(
-        query: str | None = None,
-        limit: int = 100,
-        offset: int = 0,
-        api_version: str | None = None,
-    ) -> dict[str, object]:
-        return service_factory._run_tool_call(
-            lambda: service_factory.get_sdk_service(
-                service_name, api_version=api_version
-            ).list_operations(
-                query=query,
-                limit=limit,
-                offset=offset,
-            )
-        )
-
-    def describe_operation(
-        operation: str,
-        api_version: str | None = None,
-        max_depth: int = 4,
-        dense_only: bool = True,
-    ) -> dict[str, object]:
-        return service_factory._run_tool_call(
-            lambda: service_factory.get_sdk_service(
-                service_name, api_version=api_version
-            ).describe_operation(
-                operation=operation,
-                max_depth=max_depth,
-                dense_only=dense_only,
-            )
-        )
-
-    def call_operation(
-        operation: str,
-        parameters: dict[str, object] | None = None,
-        region: str | None = None,
-        project_id: str | None = None,
-        domain_id: str | None = None,
-        endpoint: str | None = None,
-        api_version: str | None = None,
-        fields: list[str] | None = None,
-        verbose: bool = False,
-        max_items: int = DEFAULT_MAX_ITEMS,
-    ) -> dict[str, object]:
-        return service_factory._run_tool_call(
-            lambda: slim_call_result(
-                service_factory.get_sdk_service(
-                    service_name,
-                    region=service_factory.resolve_sdk_region(region, parameters, endpoint),
-                    project_id=project_id,
-                    domain_id=domain_id,
-                    endpoint=endpoint,
-                    api_version=api_version,
-                ).call_operation(
-                    operation=operation,
-                    parameters=parameters,
-                    fields=fields,
-                ),
-                verbose=verbose,
-                max_items=max_items,
-            )
-        )
-
-    list_operations.__name__ = f"{service_name}_list_operations"
-    describe_operation.__name__ = f"{service_name}_describe_operation"
-    call_operation.__name__ = f"{service_name}_call_operation"
-    return list_operations, describe_operation, call_operation
-
-
-def register_generated_sdk_tools(mcp: FastMCP) -> None:
-    for service_name, spec in SERVICE_SPECS.items():
-        if not _generated_service_tool_enabled(service_name):
-            continue
-        list_op, describe_op, call_op = make_generated_sdk_tools(service_name)
-        mcp.tool(
-            name=f"{service_name}_list_operations",
-            description=f"List {spec.display_name} operations exposed by the Huawei Cloud Python SDK.",
-        )(list_op)
-        mcp.tool(
-            name=f"{service_name}_describe_operation",
-            description=f"Describe the request schema for a {spec.display_name} operation.",
-        )(describe_op)
-        mcp.tool(
-            name=f"{service_name}_call_operation",
-            description=(
-                f"Execute any {spec.display_name} SDK operation with a structured request payload. "
-                "Use `api_version` when the service publishes multiple SDK surfaces."
-            ),
-        )(call_op)
-
-
-def register_api_tools(mcp: FastMCP) -> None:
-    mcp.tool()(huaweicloud_list_services)
-    mcp.tool()(huaweicloud_summarize_capabilities)
-    mcp.tool()(huaweicloud_resolve_defaults)
-    mcp.tool()(huaweicloud_list_operations)
-    mcp.tool()(huaweicloud_describe_operation)
-    mcp.tool()(huaweicloud_call_operation)
-    mcp.tool()(huaweicloud_wait_for_condition)
-    register_generated_sdk_tools(mcp)
+def register_api_tools(registry: ToolRegistry) -> None:
+    registry.tool(
+        "api",
+        name="api_list_services",
+        title="List Cloud Services",
+        annotations=_RO_LOCAL,
+    )(api_list_services)
+    registry.tool(
+        "api",
+        name="api_list_operations",
+        title="List Service Operations",
+        annotations=_RO_LOCAL,
+    )(api_list_operations)
+    registry.tool(
+        "api",
+        name="api_describe_operation",
+        title="Describe API Operation",
+        annotations=_RO_LOCAL,
+    )(api_describe_operation)
+    registry.tool(
+        "api",
+        name="api_read",
+        title="Call Read-Only API",
+        annotations=_RO_CLOUD,
+    )(api_read)
+    registry.tool(
+        "api",
+        name="api_write",
+        title="Call Mutating API",
+        annotations=_DESTRUCTIVE_CLOUD,
+    )(api_write)
+    registry.tool(
+        "api",
+        name="api_wait_condition",
+        title="Wait for Cloud Condition",
+        annotations=_RO_CLOUD,
+    )(api_wait_condition)

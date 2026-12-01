@@ -2368,20 +2368,10 @@ class HuaweiCloudSdkService:
         return self._client
 
     def _operations(self) -> list[str]:
-        return list(self._all_operations())
+        return list(_cached_client_operations(self._spec.client_class))
 
-    @lru_cache(maxsize=None)
     def _all_operations(self) -> tuple[str, ...]:
-        return tuple(
-            sorted(
-                name
-                for name, value in self._spec.client_class.__dict__.items()
-                if not name.startswith("_")
-                and callable(value)
-                and not name.endswith("_invoker")
-                and name not in {"call_api", "new_builder"}
-            )
-        )
+        return _cached_client_operations(self._spec.client_class)
 
     def _normalize_operation(self, operation: str) -> str:
         candidate = operation.strip()
@@ -2552,29 +2542,55 @@ class HuaweiCloudSdkService:
 
         return model_class(**kwargs)
 
-    @lru_cache(maxsize=None)
     def _request_class(self, operation: str) -> type[Any]:
-        return self._import_model_class(
+        return _cached_import_model_class(
+            self._spec.model_package,
             f"{operation}_request",
             f"{_snake_to_pascal(operation)}Request",
         )
 
-    @lru_cache(maxsize=None)
     def _model_class(self, type_name: str) -> type[Any]:
-        return self._import_model_class(_pascal_to_snake(type_name), type_name)
+        return _cached_import_model_class(
+            self._spec.model_package,
+            _pascal_to_snake(type_name),
+            type_name,
+        )
 
     def _import_model_class(self, module_name: str, class_name: str) -> type[Any]:
-        module = import_module(f"{self._spec.model_package}.{module_name}")
-        model_class = getattr(module, class_name, None)
-        if model_class is not None:
-            return model_class
-        # snake->Pascal can't recover acronym casing (e.g. SetRdsDBFaultPolicyRequest),
-        # so fall back to a case-insensitive match within the operation's own module.
-        wanted = class_name.lower()
-        for attribute_name, attribute in vars(module).items():
-            if attribute_name.lower() == wanted and isinstance(attribute, type):
-                return attribute
-        raise AttributeError(f"module {module.__name__!r} has no attribute {class_name!r}")
+        return _cached_import_model_class(self._spec.model_package, module_name, class_name)
+
+
+@lru_cache(maxsize=None)
+def _cached_client_operations(client_class: type[Any]) -> tuple[str, ...]:
+    return tuple(
+        sorted(
+            name
+            for name, value in client_class.__dict__.items()
+            if not name.startswith("_")
+            and callable(value)
+            and not name.endswith("_invoker")
+            and name not in {"call_api", "new_builder"}
+        )
+    )
+
+
+@lru_cache(maxsize=None)
+def _cached_import_model_class(
+    model_package: str,
+    module_name: str,
+    class_name: str,
+) -> type[Any]:
+    module = import_module(f"{model_package}.{module_name}")
+    model_class = getattr(module, class_name, None)
+    if model_class is not None:
+        return model_class
+    # snake->Pascal can't recover acronym casing (e.g. SetRdsDBFaultPolicyRequest),
+    # so fall back to a case-insensitive match within the operation's own module.
+    wanted = class_name.lower()
+    for attribute_name, attribute in vars(module).items():
+        if attribute_name.lower() == wanted and isinstance(attribute, type):
+            return attribute
+    raise AttributeError(f"module {module.__name__!r} has no attribute {class_name!r}")
 
 
 def resolve_service_spec(
@@ -2993,7 +3009,10 @@ def project_response_fields(data: Any, fields: Sequence[str] | None) -> Any:
                 result[k] = v
             elif isinstance(v, list) and v and isinstance(v[0], dict):
                 result[k] = [
-                    {field: item[field] for field in target_fields if field in item} for item in v
+                    {field: item[field] for field in target_fields if field in item}
+                    if isinstance(item, dict)
+                    else item
+                    for item in v
                 ]
             elif isinstance(v, dict):
                 sub = {field: v[field] for field in target_fields if field in v}

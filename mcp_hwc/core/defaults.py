@@ -140,7 +140,7 @@ _SERVICE_DEFAULTS: dict[str, dict[str, Any]] = {
     },
     "sfs": {
         "deployment_style": "file-storage",
-        "workflow_tool": "sfs_create_accessible_share",
+        "workflow_tool": "sfs_create_share",
         "defaults": {
             "share_type": "STANDARD",
             "share_proto": "NFS",
@@ -258,7 +258,7 @@ def resolve_service_defaults(
     *,
     region: str | None = None,
     intent: str = "small",
-    exposure: str = "auto",
+    exposure: str = "private",
 ) -> dict[str, object]:
     if intent not in _VALID_INTENTS:
         supported = ", ".join(sorted(_VALID_INTENTS))

@@ -85,10 +85,16 @@ def test_quote_export_terraform() -> None:
 
 
 def test_pricing_tools_registered_in_mcp() -> None:
-    from mcp_hwc.server import mcp
+    from mcp_hwc.server import create_server
 
-    tool_names = {t.name for t in mcp._tool_manager.list_tools()}
-    expected = {"price_quote", "price_discover"}
+    pricing_mcp = create_server(toolsets="pricing")
+    tool_names = {t.name for t in pricing_mcp._tool_manager.list_tools()}
+    expected = {
+        "pricing_discover_specs",
+        "pricing_create_quote",
+        "pricing_list_quotes",
+        "pricing_get_quote",
+    }
     assert expected.issubset(tool_names), f"Missing tools: {expected - tool_names}"
 
 
@@ -116,7 +122,7 @@ def test_catalog_fallback_specs_filters_by_keyword() -> None:
 
 @pytest.mark.anyio
 async def test_price_share_uses_service_hash(monkeypatch: pytest.MonkeyPatch) -> None:
-    from mcp_hwc.routers.pricing import price_quote
+    from mcp_hwc.routers.pricing import pricing_get_quote
 
     store = QuoteStore()
     result = QuoteResult(
@@ -143,7 +149,8 @@ async def test_price_share_uses_service_hash(monkeypatch: pytest.MonkeyPatch) ->
         lambda: store,
     )
 
-    output = await price_quote(action="share", quote_id=str(result.quote_id))
-    assert "calculator.html" in output["share_url"]
-    assert "/ecs" in output["share_url"]
-    assert output["method"] == "calculator_service_page"
+    output = pricing_get_quote(quote_id=str(result.quote_id), format="share_url")
+    assert output.share_url is not None
+    assert "calculator.html" in output.share_url
+    assert "/ecs" in output.share_url
+    assert output.method == "calculator_service_page"

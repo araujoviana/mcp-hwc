@@ -56,7 +56,7 @@ def resolve_container_cli(preferred_cli: str | None) -> str:
 
 
 def run_local_command(
-    command: list[str], *, input_text: str | None = None
+    command: list[str], *, input_text: str | None = None, timeout: int = 600
 ) -> subprocess.CompletedProcess[str]:
     try:
         result = subprocess.run(
@@ -65,7 +65,13 @@ def run_local_command(
             text=True,
             capture_output=True,
             check=False,
+            timeout=timeout,
         )
+    except subprocess.TimeoutExpired as exc:
+        joined_command = " ".join(command)
+        raise HelperToolError(
+            f"Local command timed out after {timeout}s '{joined_command}'"
+        ) from exc
     except OSError as exc:
         joined_command = " ".join(command)
         raise HelperToolError(f"Failed to execute local command '{joined_command}': {exc}") from exc

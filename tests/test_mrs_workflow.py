@@ -448,14 +448,15 @@ def test_component_cli_rejects_kerberos_cluster() -> None:
 
 
 def test_mrs_tools_registered_in_mcp() -> None:
-    from mcp_hwc.server import mcp
+    from mcp_hwc.server import create_server
 
-    tool_names = {t.name for t in mcp._tool_manager.list_tools()}
+    mrs_mcp = create_server(toolsets="bigdata")
+    tool_names = {t.name for t in mrs_mcp._tool_manager.list_tools()}
     expected = {
         "mrs_list_clusters",
         "mrs_run_sql",
         "mrs_submit_job",
-        "mrs_node_execute",
-        "mrs_component_cli",
+        "mrs_exec_node",
+        "mrs_run_component",
     }
     assert expected.issubset(tool_names), f"Missing tools: {expected - tool_names}"

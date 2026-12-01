@@ -38,7 +38,7 @@ def test_resolve_service_defaults_rejects_invalid_intent() -> None:
 
 def test_resolve_service_defaults_sfs_has_workflow_tool() -> None:
     result = resolve_service_defaults("sfs", region="sa-brazil-1")
-    assert result["workflow_tool"] == "sfs_create_accessible_share"
+    assert result["workflow_tool"] == "sfs_create_share"
     assert result["deployment_style"] == "file-storage"
 
 

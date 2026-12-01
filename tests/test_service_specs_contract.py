@@ -3,7 +3,16 @@ import importlib
 import pytest
 
 from mcp_hwc.core.config import CloudApiConfig
-from mcp_hwc.core.sdk_service import SERVICE_SPECS, HuaweiCloudSdkService
+from mcp_hwc.core.sdk_classification import (
+    READ_ONLY_POST_ALLOWLIST,
+    classify_operation,
+    extract_http_method,
+)
+from mcp_hwc.core.sdk_service import (
+    SERVICE_SPECS,
+    HuaweiCloudSdkService,
+    _list_operations_for_spec,
+)
 
 _VERSION_CASES = [
     (name, version) for name, spec in SERVICE_SPECS.items() for version in spec.versions
@@ -131,3 +140,56 @@ def test_every_service_resolves_an_endpoint_for_latam_regions(name: str) -> None
 def test_china_only_service_explains_missing_region(name: str) -> None:
     with pytest.raises(ValueError, match="the SDK only lists: cn-"):
         SERVICE_SPECS[name].resolve().endpoint_for_region("la-south-2")
+
+
+@pytest.mark.parametrize(
+    ("name", "version"), _VERSION_CASES, ids=[f"{n}-{v}" for n, v in _VERSION_CASES]
+)
+def test_every_operation_resolves_http_method_and_never_classifies_dangerous_ops_as_read(
+    name: str, version: str
+) -> None:
+    resolved = SERVICE_SPECS[name].resolve(version)
+    client_class = resolved.client_class
+    unknown_methods: list[str] = []
+    dangerous_reads: list[str] = []
+    blocked_substrings = ("reset_random_password", "consume_messages", "sync_node")
+
+    for operation in _list_operations_for_spec(resolved):
+        http_method = extract_http_method(client_class, operation)
+        if http_method is None:
+            unknown_methods.append(operation)
+
+        classification = classify_operation(name, version, client_class, operation)
+        if classification.http_method == "UNKNOWN":
+            unknown_methods.append(f"{operation}:UNKNOWN")
+
+        if classification.access_level == "read" and (
+            operation.startswith("delete_")
+            or any(token in operation for token in blocked_substrings)
+        ):
+            dangerous_reads.append(f"{operation} ({classification.http_method})")
+
+    assert not unknown_methods, (
+        f"{name}.{version} has operations without extracted HTTP method: {unknown_methods[:10]}"
+    )
+    assert not dangerous_reads, (
+        f"{name}.{version} classified dangerous operations as read: {dangerous_reads[:10]}"
+    )
+
+
+def test_read_only_post_allowlist_entries_exist_in_service_specs_and_clients() -> None:
+    missing: list[str] = []
+    for service_name, api_version, operation in sorted(READ_ONLY_POST_ALLOWLIST):
+        spec = SERVICE_SPECS.get(service_name)
+        if spec is None:
+            missing.append(f"{service_name}.{api_version}.{operation}: unknown service")
+            continue
+        version_spec = spec.versions.get(api_version)
+        if version_spec is None:
+            missing.append(f"{service_name}.{api_version}.{operation}: unknown version")
+            continue
+        operations = _list_operations_for_spec(spec.resolve(api_version))
+        if operation not in operations:
+            missing.append(f"{service_name}.{api_version}.{operation}: missing on client")
+
+    assert not missing, missing

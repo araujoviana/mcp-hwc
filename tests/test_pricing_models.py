@@ -65,6 +65,28 @@ def test_quote_result_monthly_and_annual() -> None:
     assert result.total_annual == 1200.0
 
 
+def test_quote_result_multi_month_amortization() -> None:
+    result = QuoteResult(
+        quote_id=uuid.uuid4(),
+        items=[
+            QuoteItem(
+                service="ecs",
+                spec="c6.large.2",
+                region="sa-brazil-1",
+                period_type="month",
+                period_num=3,
+                quantity=2,
+                unit_price=300.0,
+                currency="USD",
+            ),
+        ],
+        currency="USD",
+        created_at=datetime.now(timezone.utc),
+    )
+    assert result.total_monthly == pytest.approx(200.0)
+    assert result.total_annual == pytest.approx(2400.0)
+
+
 def test_quote_result_on_demand_monthly_from_hourly() -> None:
     result = QuoteResult(
         quote_id=uuid.uuid4(),

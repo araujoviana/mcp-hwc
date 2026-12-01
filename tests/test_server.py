@@ -31,9 +31,6 @@ from mcp_hwc.routers import (
     containers as containers_router,
 )
 from mcp_hwc.routers import (
-    database as database_router,
-)
-from mcp_hwc.routers import (
     k8s as k8s_router,
 )
 from mcp_hwc.routers import (
@@ -381,13 +378,24 @@ class FakeCliService:
         }
 
 
-def test_tool_function_calls_service(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_obs_list_objects_calls_service(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(service_factory, "get_obs_service", lambda: FakeObsService())
 
-    result = obs_router.obs_manage_object("list", "demo-bucket", prefix="docs/", max_keys=10)
+    result = obs_router.obs_list_objects("demo-bucket", prefix="docs/", max_keys=10)
 
-    assert result["bucket"] == "demo-bucket"
-    assert result["objects"][0]["key"] == "notes.txt"
+    assert result.bucket == "demo-bucket"
+    assert result.objects[0]["key"] == "notes.txt"
+
+
+def test_obs_get_object_reads_text_and_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(service_factory, "get_obs_service", lambda: FakeObsService())
+
+    text_out = obs_router.obs_get_object("demo-bucket", "notes.txt", include_content=True)
+    assert text_out.content == "demo"
+    assert text_out.content_length == 4
+
+    meta_out = obs_router.obs_get_object("demo-bucket", "notes.txt", include_content=False)
+    assert meta_out.content is None
 
 
 def test_tool_errors_are_wrapped(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -397,76 +405,33 @@ def test_tool_errors_are_wrapped(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(service_factory, "get_obs_service", lambda: failing_service)
 
     with pytest.raises(ToolError, match="boom"):
-        obs_router.obs_manage_bucket("list")
+        obs_router.obs_list_buckets()
 
 
-def test_capability_summary_tool_calls_helper(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        api_router,
-        "summarize_service_capabilities",
-        lambda service_name, api_version=None, focus=None: {
-            "service": service_name,
-            "api_version": api_version,
-            "focus": focus,
-            "operation_count": 1,
-        },
+def test_obs_put_object_and_delete_resource(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(service_factory, "get_obs_service", lambda: FakeObsService())
+
+    with pytest.raises(ToolError, match="Provide exactly one"):
+        obs_router.obs_put_object(bucket_name="demo-bucket")
+
+    uploaded = obs_router.obs_put_object(
+        bucket_name="demo-bucket",
+        source_path="./payload.bin",
+        object_key="payload.bin",
     )
+    assert uploaded.key == "payload.bin"
+    assert uploaded.size_bytes == 4
 
-    result = api_router.huaweicloud_summarize_capabilities(
-        "cce",
-        focus="node pool",
-        api_version="v3",
-    )
+    deleted_obj = obs_router.obs_delete_resource(bucket_name="demo-bucket", object_key="payload.bin")
+    assert deleted_obj.deleted is True
+    assert deleted_obj.key == "payload.bin"
 
-    assert result["service"] == "cce"
-    assert result["focus"] == "node pool"
-    assert result["api_version"] == "v3"
-
-
-def test_defaults_tool_calls_helper(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        api_router,
-        "resolve_service_defaults",
-        lambda service_name, region=None, intent="small", exposure="auto": {
-            "service": service_name,
-            "region": region,
-            "intent": intent,
-            "exposure": exposure,
-        },
-    )
-
-    result = api_router.huaweicloud_resolve_defaults(
-        "ecs",
-        region="la-south-2",
-        intent="balanced",
-        exposure="public",
-    )
-
-    assert result["service"] == "ecs"
-    assert result["region"] == "la-south-2"
-    assert result["intent"] == "balanced"
-    assert result["exposure"] == "public"
+    deleted_bucket = obs_router.obs_delete_resource(bucket_name="demo-bucket")
+    assert deleted_bucket.deleted is True
+    assert deleted_bucket.key is None
 
 
-def test_ecs_tool_function_calls_service(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        service_factory,
-        "get_sdk_service",
-        lambda service_name, *args, **kwargs: FakeSdkService(service_name),
-    )
-    _, _, ecs_call_operation = api_router.make_generated_sdk_tools("ecs")
-
-    result = ecs_call_operation(
-        "create_servers",
-        parameters={"body": {"server": {"name": "web-01"}}},
-        region="ap-southeast-1",
-    )
-
-    assert result["service"] == "ecs"
-    assert result["response"]["ok"] is True
-
-
-def test_ecs_create_vm_uses_compact_workflow_without_polling(
+def test_ecs_create_vm_uses_safe_defaults(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls: list[tuple[str, str, object]] = []
@@ -534,23 +499,20 @@ def test_ecs_create_vm_uses_compact_workflow_without_polling(
     result = compute_router.ecs_create_vm(
         region="santiago",
         name="web-01",
-        ssh_cidr="189.40.74.88/32",
-        return_password=False,
     )
 
-    assert result["created"] is True
-    assert result["waited"] is False
-    assert result["job_id"] == "job-1"
-    assert result["server_ids"] == ["server-1"]
-    assert result["selected"]["vpc_id"] == "vpc-1"
-    assert result["selected"]["image_id"] == "image-1"
-    assert result["login"]["password_returned"] is False
-    assert ("ecs", "show_job") not in [
-        (service_name, operation) for service_name, operation, _ in calls
+    assert result.created is True
+    assert result.waited is False
+    assert result.job_id == "job-1"
+    assert result.server_ids == ["server-1"]
+    assert result.selected["public_access"] is False
+    assert result.selected["ssh_cidr"] is None
+    assert ("vpc", "create_security_group_rule") not in [
+        (svc, op) for svc, op, _ in calls
     ]
 
 
-def test_functiongraph_deploy_code_builds_zip_payload(
+def test_functiongraph_deploy_function_builds_zip_payload(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path,
 ) -> None:
@@ -576,7 +538,7 @@ def test_functiongraph_deploy_code_builds_zip_payload(
         lambda *args, **kwargs: FakeFunctionGraphService(),
     )
 
-    result = serverless_router.functiongraph_deploy_code(
+    result = serverless_router.functiongraph_deploy_function(
         source_path=str(source_file),
         region="ap-southeast-1",
         func_name="hello",
@@ -591,8 +553,8 @@ def test_functiongraph_deploy_code_builds_zip_payload(
     archive_bytes = base64.b64decode(encoded_archive)
     with zipfile.ZipFile(io.BytesIO(archive_bytes)) as archive:
         assert archive.namelist() == ["index.py"]
-    assert result["response"]["func_urn"] == "urn:fss:demo"
-    assert result["archive_size_bytes"] > 0
+    assert result.response["func_urn"] == "urn:fss:demo"
+    assert result.archive_size_bytes > 0
 
 
 def test_lts_query_logs_resolves_names_and_filters(
@@ -639,8 +601,8 @@ def test_lts_query_logs_resolves_names_and_filters(
     )
 
     result = observability_router.lts_query_logs(
-        log_group_name="app-logs",
-        log_stream_name="web",
+        log_group="app-logs",
+        log_stream="web",
         region="ap-southeast-1",
         keywords="ERROR",
         contains_text="failed",
@@ -649,13 +611,17 @@ def test_lts_query_logs_resolves_names_and_filters(
     assert calls[0][0] == "list_log_groups"
     assert calls[1][0] == "list_log_streams"
     assert calls[2][0] == "list_logs"
-    assert result["matched_count"] == 1
-    assert result["logs"][0]["content"] == "ERROR failed request"
+    assert result.matched_count == 1
+    assert result.logs[0]["content"] == "ERROR failed request"
 
 
-def test_lts_query_logs_spools_large_result_to_obs(
+def test_lts_query_logs_disables_obs_spooling_in_read_only_mode(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setenv("MCP_HWC_SPOOL_BUCKET", "log-spool-bucket")
+    monkeypatch.setenv("MCP_HWC_READ_ONLY", "1")
+    obs_called = False
+
     class FakeLtsService:
         def call_operation(self, operation: str, parameters=None) -> dict[str, object]:
             if operation == "list_log_groups":
@@ -665,48 +631,35 @@ def test_lts_query_logs_spools_large_result_to_obs(
             if operation == "list_logs":
                 return {
                     "response": {
-                        "logs": [
-                            {"content": "line 1", "line_num": "1"},
-                            {"content": "line 2", "line_num": "2"},
-                            {"content": "line 3", "line_num": "3"},
-                        ]
+                        "logs": [{"content": f"line {i}"} for i in range(60)],
                     },
                 }
             raise AssertionError(operation)
+
+    def fail_if_obs_called():
+        nonlocal obs_called
+        obs_called = True
+        raise AssertionError("OBS must not be called in read-only mode")
 
     monkeypatch.setattr(
         service_factory,
         "get_resolved_sdk_service",
         lambda *args, **kwargs: FakeLtsService(),
     )
-
-    class FakeObsService:
-        def head_bucket(self, bucket_name, region=None):
-            return {"bucket": bucket_name}
-
-        def create_bucket(self, bucket_name, region=None):
-            return {"bucket": bucket_name}
-
-        def put_text_object(self, bucket_name, object_key, content, region=None):
-            return {"bucket": bucket_name, "key": object_key, "region": region}
-
-    monkeypatch.setattr(service_factory, "get_obs_service", lambda: FakeObsService())
+    monkeypatch.setattr(service_factory, "get_obs_service", fail_if_obs_called)
 
     result = observability_router.lts_query_logs(
-        log_group_name="app-logs",
-        log_stream_name="web",
+        log_group="app-logs",
+        log_stream="web",
         region="ap-southeast-1",
-        spool_bucket="log-spool-bucket",
-        spool_threshold=1,
     )
 
-    assert result["spooled"] is True
-    assert result["logs"] is None
-    assert result["total_rows"] == 3
-    assert result["obs_bucket"] == "log-spool-bucket"
+    assert obs_called is False
+    assert result.spooled is False
+    assert len(result.logs or []) == 60
 
 
-def test_swr_upload_image_creates_repo_and_pushes(
+def test_swr_push_image_creates_repo_and_pushes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     service_calls: list[tuple[str, object]] = []
@@ -727,7 +680,7 @@ def test_swr_upload_image_creates_repo_and_pushes(
                 }
             raise AssertionError(operation)
 
-    def fake_run(command, input=None, text=None, capture_output=None, check=None):
+    def fake_run(command, input=None, text=None, capture_output=None, check=None, timeout=None):
         command_calls.append((command, input))
         return SimpleNamespace(returncode=0, stdout="ok", stderr="")
 
@@ -741,7 +694,7 @@ def test_swr_upload_image_creates_repo_and_pushes(
     )
     monkeypatch.setattr(subprocess, "run", fake_run)
 
-    result = containers_router.swr_upload_image(
+    result = containers_router.swr_push_image(
         source_image="local:dev",
         namespace="team",
         repository="app",
@@ -765,11 +718,11 @@ def test_swr_upload_image_creates_repo_and_pushes(
         "push",
         "swr.ap-southeast-1.myhuaweicloud.com/team/app:latest",
     ]
-    assert result["pushed"] is True
-    assert result["target_image"] == "swr.ap-southeast-1.myhuaweicloud.com/team/app:latest"
+    assert result.pushed is True
+    assert result.target_image == "swr.ap-southeast-1.myhuaweicloud.com/team/app:latest"
 
 
-def test_cce_get_kubeconfig_writes_file(
+def test_cce_create_kubeconfig_writes_file(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path,
 ) -> None:
@@ -798,19 +751,19 @@ def test_cce_get_kubeconfig_writes_file(
         lambda *args, **kwargs: FakeCceService(),
     )
 
-    result = k8s_router.cce_get_kubeconfig(
+    result = k8s_router.cce_create_kubeconfig(
         cluster_id="cluster-1",
         region="ap-southeast-1",
         destination_path=str(destination),
     )
 
-    assert result["written"] is True
-    assert result["kubeconfig_path"] == str(destination)
+    assert result.written is True
+    assert result.kubeconfig_path == str(destination)
     document = json.loads(destination.read_text(encoding="utf-8"))
     assert document["current-context"] == "external"
 
 
-def test_k8s_resource_apply_requires_exactly_one_manifest_source(
+def test_k8s_apply_manifest_requires_exactly_one_source(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path,
 ) -> None:
@@ -820,54 +773,19 @@ def test_k8s_resource_apply_requires_exactly_one_manifest_source(
     monkeypatch.setattr(service_factory, "get_cli_service", lambda: fake_cli)
 
     with pytest.raises(ToolError, match="Provide exactly one of manifest or manifest_path"):
-        k8s_router.k8s_resource(action="apply", kubeconfig_path=str(kubeconfig))
+        k8s_router.k8s_apply_manifest(kubeconfig_path=str(kubeconfig))
 
     with pytest.raises(ToolError, match="Provide exactly one of manifest or manifest_path"):
-        k8s_router.k8s_resource(
-            action="apply",
+        k8s_router.k8s_apply_manifest(
             kubeconfig_path=str(kubeconfig),
             manifest="kind: Pod",
             manifest_path="/tmp/manifest.yaml",
         )
 
-    # Fails validation before touching the CLI backend at all.
     assert fake_cli.calls == []
 
 
-def test_k8s_resource_get_requires_resource(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path,
-) -> None:
-    kubeconfig = tmp_path / "kubeconfig"
-    kubeconfig.write_text("{}", encoding="utf-8")
-    fake_cli = FakeCliService(backend="local", stdout="ok\n")
-    monkeypatch.setattr(service_factory, "get_cli_service", lambda: fake_cli)
-
-    with pytest.raises(ToolError, match="resource is required"):
-        k8s_router.k8s_resource(action="get", kubeconfig_path=str(kubeconfig))
-
-    assert fake_cli.calls == []
-
-
-def test_helm_action_upgrade_and_uninstall_require_no_chart(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path,
-) -> None:
-    kubeconfig = tmp_path / "kubeconfig"
-    kubeconfig.write_text("{}", encoding="utf-8")
-    fake_cli = FakeCliService(backend="local", stdout="ok\n")
-    monkeypatch.setattr(service_factory, "get_cli_service", lambda: fake_cli)
-
-    with pytest.raises(ToolError, match="chart is required"):
-        k8s_router.helm_action(action="upgrade", kubeconfig_path=str(kubeconfig), release_name="nginx")
-
-    result = k8s_router.helm_action(
-        action="uninstall", kubeconfig_path=str(kubeconfig), release_name="nginx"
-    )
-    assert result["uninstalled"] is True
-
-
-def test_k8s_get_resources_uses_cli_runner(
+def test_k8s_get_resource_uses_cli_runner(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path,
 ) -> None:
@@ -876,15 +794,14 @@ def test_k8s_get_resources_uses_cli_runner(
     fake_cli = FakeCliService(backend="container", stdout='{"items": []}\n')
     monkeypatch.setattr(service_factory, "get_cli_service", lambda: fake_cli)
 
-    result = k8s_router.k8s_resource(
-        action="get",
+    result = k8s_router.k8s_get_resource(
         kubeconfig_path=str(kubeconfig),
         resource="pods",
         output="json",
     )
 
-    assert result["backend"] == "container"
-    assert result["parsed_output"] == {"items": []}
+    assert result.backend == "container"
+    assert result.parsed_output == {"items": []}
     execute_call = next(call for call in fake_cli.calls if call[0] == "execute_container")
     assert "get" in execute_call[1]["args"]
     assert any(
@@ -893,126 +810,58 @@ def test_k8s_get_resources_uses_cli_runner(
     )
 
 
-def test_helm_install_uses_values_and_repo(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path,
-) -> None:
-    kubeconfig = tmp_path / "kubeconfig"
-    kubeconfig.write_text("{}", encoding="utf-8")
-    fake_cli = FakeCliService(backend="local", stdout="release installed\n")
-    monkeypatch.setattr(service_factory, "get_cli_service", lambda: fake_cli)
+def test_api_list_services_includes_taurusdb() -> None:
+    result = api_router.api_list_services(query="taurus")
 
-    result = k8s_router.helm_action(
-        action="install",
-        kubeconfig_path=str(kubeconfig),
-        release_name="nginx",
-        chart="ingress-nginx",
-        repo="https://kubernetes.github.io/ingress-nginx",
-        namespace="ingress-nginx",
-        values="controller:\n  replicaCount: 1\n",
-        set_values={"controller.service.type": "LoadBalancer"},
-    )
-
-    assert result["installed"] is True
-    execute_call = next(call for call in fake_cli.calls if call[0] == "execute_local")
-    args = execute_call[1]["args"]
-    assert "install" in args
-    assert "--repo" in args
-    assert "https://kubernetes.github.io/ingress-nginx" in args
-    assert any(item.startswith("controller.service.type=LoadBalancer") for item in args)
+    assert any(service["service"] == "taurusdb" for service in result.services)
 
 
-def test_helm_action_upgrade_install_creates_namespace(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path,
-) -> None:
-    kubeconfig = tmp_path / "kubeconfig"
-    kubeconfig.write_text("{}", encoding="utf-8")
-    fake_cli = FakeCliService(backend="local", stdout="release upgraded\n")
-    monkeypatch.setattr(service_factory, "get_cli_service", lambda: fake_cli)
+def test_api_list_operations_and_describe_include_classification() -> None:
+    ops = api_router.api_list_operations(service="ecs", access_level="read", limit=10)
+    assert ops.service == "ecs"
+    assert ops.summary["read"] > 0
+    assert all(item["access_level"] == "read" for item in ops.operations)
 
-    k8s_router.helm_action(
-        action="upgrade",
-        kubeconfig_path=str(kubeconfig),
-        release_name="nginx",
-        chart="ingress-nginx",
-        namespace="ingress-nginx",
-        install_if_missing=True,
-        create_namespace=True,
-    )
-
-    execute_call = next(call for call in fake_cli.calls if call[0] == "execute_local")
-    args = execute_call[1]["args"]
-    assert "upgrade" in args
-    assert "--install" in args
-    assert "--create-namespace" in args
+    desc = api_router.api_describe_operation(service="ecs", operation="list_servers_details")
+    assert desc.http_method == "GET"
+    assert desc.access_level == "read"
+    assert desc.recommended_tool == "api_read"
 
 
-def test_ecs_tool_infers_region_from_parameters(
+def test_api_read_blocks_mutating_get_and_post_fail_closed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    captured = {}
+    sdk_called = False
 
-    def fake_get_sdk_service(service_name, *args, **kwargs):
-        captured.update(kwargs)
-        return FakeSdkService(service_name)
+    def fail_if_called(*args, **kwargs):
+        nonlocal sdk_called
+        sdk_called = True
+        raise AssertionError("SDK call should be blocked before execution")
 
-    monkeypatch.setattr(service_factory, "get_sdk_service", fake_get_sdk_service)
-    _, _, ecs_call_operation = api_router.make_generated_sdk_tools("ecs")
-
-    ecs_call_operation(
-        "create_servers",
-        parameters={"body": {"region": "ap-southeast-1"}},
-    )
-
-    assert captured["region"] == "ap-southeast-1"
-
-
-def test_vpc_tool_function_calls_service(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         service_factory,
-        "get_sdk_service",
-        lambda service_name, *args, **kwargs: FakeSdkService(service_name),
-    )
-    vpc_list_operations, _, _ = api_router.make_generated_sdk_tools("vpc")
-
-    result = vpc_list_operations(query="list_vpc", limit=5)
-
-    assert result["service"] == "vpc"
-    assert result["operations"][0] == "vpc_demo_operation"
-
-
-def test_huaweicloud_list_services_includes_taurusdb() -> None:
-    result = api_router.huaweicloud_list_services(query="taurus")
-
-    assert any(service["service"] == "taurusdb" for service in result["services"])
-
-
-def test_generic_tool_resolves_service_alias(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        service_factory,
-        "get_sdk_service",
-        lambda service_name, *args, **kwargs: FakeSdkService(service_name),
+        "get_resolved_sdk_service",
+        lambda service_name, **kwargs: SimpleNamespace(call_operation=fail_if_called),
     )
 
-    result = api_router.huaweicloud_call_operation(
-        service_name="TaurusDB",
-        operation="create_instance",
-        parameters={"body": {"name": "db-01"}},
-        region="ap-southeast-1",
-    )
+    with pytest.raises(ToolError, match="blocked by api_read"):
+        api_router.api_read(service="workspace", operation="reset_random_password")
 
-    assert result["service"] == "taurusdb"
-    assert result["response"]["ok"] is True
+    with pytest.raises(ToolError, match="blocked by api_read"):
+        api_router.api_read(service="ecs", operation="delete_servers")
+
+    assert sdk_called is False
 
 
-def test_call_operation_forwards_fields_for_projection(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_api_write_resolves_service_alias_and_projects_fields(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     captured: dict[str, object] = {}
 
     class FakeFieldsService:
         def call_operation(self, operation, parameters=None, fields=None):
             captured["fields"] = fields
-            return {"service": "vpc", "response": {"vpcs": [{"id": "vpc-1", "name": "n", "cidr": "x"}]}}
+            return {"service": "taurusdb", "operation": operation, "region": "ap-southeast-1", "response": {"ok": True}}
 
     monkeypatch.setattr(
         service_factory,
@@ -1020,42 +869,22 @@ def test_call_operation_forwards_fields_for_projection(monkeypatch: pytest.Monke
         lambda *args, **kwargs: FakeFieldsService(),
     )
 
-    result = api_router.huaweicloud_call_operation(
-        service_name="vpc",
-        operation="list_vpcs",
-        fields=["id", "name"],
-    )
-
-    assert captured["fields"] == ["id", "name"]
-    assert result["response"]["vpcs"][0]["id"] == "vpc-1"
-
-
-def test_generated_call_operation_forwards_fields(monkeypatch: pytest.MonkeyPatch) -> None:
-    captured: dict[str, object] = {}
-
-    class FakeFieldsService:
-        def call_operation(self, operation, parameters=None, fields=None):
-            captured["fields"] = fields
-            return {"service": "taurusdb", "response": {"ok": True}}
-
-    monkeypatch.setattr(
-        service_factory,
-        "get_sdk_service",
-        lambda *args, **kwargs: FakeFieldsService(),
-    )
-    _, _, taurusdb_call_operation = api_router.make_generated_sdk_tools("taurusdb")
-
-    result = taurusdb_call_operation(
+    result = api_router.api_write(
+        service="TaurusDB",
         operation="create_instance",
         parameters={"body": {"name": "db-01"}},
-        fields=["id"],
+        region="ap-southeast-1",
+        fields=["ok"],
     )
 
-    assert captured["fields"] == ["id"]
-    assert result["response"]["ok"] is True
+    assert captured["fields"] == ["ok"]
+    assert result.service == "taurusdb"
+    assert result.response == {"ok": True}
 
 
-def test_wait_for_condition_polls_until_match(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_api_wait_condition_polls_until_match_and_blocks_writes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     calls: list[tuple[str, object]] = []
     sleep_calls: list[float] = []
     responses = iter(
@@ -1087,58 +916,37 @@ def test_wait_for_condition_polls_until_match(monkeypatch: pytest.MonkeyPatch) -
     )
     monkeypatch.setattr(polling_utils.time, "sleep", sleep_calls.append)
 
-    result = api_router.huaweicloud_wait_for_condition(
-        service_name="rds",
+    with pytest.raises(ToolError, match="cannot be polled"):
+        api_router.api_wait_condition(
+            service="ecs",
+            operation="delete_servers",
+            response_path="response.status",
+        )
+
+    result = api_router.api_wait_condition(
+        service="rds",
         operation="list_instances",
         parameters={"id": "instance-1"},
         response_path="response.instances[0].status",
         expected_value="ACTIVE",
         region="la-south-2",
         timeout_seconds=120,
-        interval_seconds=1,
     )
 
     assert len(calls) == 2
     assert sleep_calls == [polling_utils.MIN_POLL_INTERVAL_SECONDS]
-    assert result["matched"] is True
-    assert result["value"] == "ACTIVE"
-    assert result["last_result"]["response"]["instances"][0]["status"] == "ACTIVE"
+    assert result.matched is True
+    assert result.value == "ACTIVE"
 
 
-def test_postgres_execute_sql_uses_cli_runner(monkeypatch: pytest.MonkeyPatch) -> None:
-    fake_cli = FakeCliService(backend="container", stdout="PostgreSQL 16.10\n")
-    monkeypatch.setattr(service_factory, "get_cli_service", lambda: fake_cli)
-
-    result = database_router.postgres_execute_sql(
-        host="176.52.138.63",
-        port=5432,
-        username="root",
-        password="secret",
-        database="postgres",
-        sql="select version();",
-    )
-
-    assert result["backend"] == "container"
-    assert result["row_count"] == 1
-    assert result["rows"] == [["PostgreSQL 16.10"]]
-    execute_call = next(call for call in fake_cli.calls if call[0] == "execute_container")
-    assert execute_call[1]["entrypoint"] == "psql"
-    assert "--host" in execute_call[1]["args"]
-    assert execute_call[1]["env"]["PGPASSWORD"] == "secret"
-    assert execute_call[1]["env"]["PGSSLMODE"] == "require"
-
-
-def test_sfs_create_accessible_share_orchestrates_workflow(
+def test_sfs_create_share_hides_password_by_default(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    calls: list[tuple[str, str, object]] = []
-
     class FakeWorkflowService:
         def __init__(self, service_name: str):
             self.service_name = service_name
 
         def call_operation(self, operation: str, parameters=None) -> dict[str, object]:
-            calls.append((self.service_name, operation, parameters))
             if self.service_name == "vpc":
                 if operation == "list_vpcs":
                     return {"response": {"vpcs": [{"id": "vpc-1", "name": "vpc-default"}]}}
@@ -1177,32 +985,25 @@ def test_sfs_create_accessible_share_orchestrates_workflow(
                         }
                     }
                 if operation == "list_perm_rules":
-                    return {
-                        "response": {
-                            "rules": [
-                                {"id": "wild-1", "ip_cidr": "*"},
-                            ]
-                        }
-                    }
+                    return {"response": {"rules": [{"id": "wild-1", "ip_cidr": "*"}]}}
                 if operation == "delete_perm_rule":
                     return {"response": {}}
                 if operation == "create_perm_rule":
                     return {"response": {"rules": [{"id": "perm-1"}]}}
-            if self.service_name == "ims":
-                if operation == "list_images":
-                    return {
-                        "response": {
-                            "images": [
-                                {
-                                    "id": "image-1",
-                                    "status": "active",
-                                    "__platform": "Ubuntu",
-                                    "__os_version": "Ubuntu 24.04 server 64bit",
-                                    "__os_type": "Linux",
-                                }
-                            ]
-                        }
+            if self.service_name == "ims" and operation == "list_images":
+                return {
+                    "response": {
+                        "images": [
+                            {
+                                "id": "image-1",
+                                "status": "active",
+                                "__platform": "Ubuntu",
+                                "__os_version": "Ubuntu 24.04 server 64bit",
+                                "__os_type": "Linux",
+                            }
+                        ]
                     }
+                }
             if self.service_name == "ecs":
                 if operation == "list_flavors":
                     return {
@@ -1212,9 +1013,7 @@ def test_sfs_create_accessible_share_orchestrates_workflow(
                                     "id": "ac8.large.2",
                                     "vcpus": "2",
                                     "ram": 4096,
-                                    "os_extra_specs": {
-                                        "cond:operation:az": "la-south-2a(normal),la-south-2b(normal)"
-                                    },
+                                    "os_extra_specs": {"cond:operation:az": "la-south-2a(normal)"},
                                 }
                             ]
                         }
@@ -1253,20 +1052,12 @@ def test_sfs_create_accessible_share_orchestrates_workflow(
             if command.startswith("cat "):
                 stdout = "sfs proof 2026-04-28T01:06:31Z\n"
             elif command.startswith("df -h "):
-                stdout = "Filesystem      Size  Used Avail Use% Mounted on\n192.168.0.2:/   500G     0  500G   0% /mnt/sfs-demo\n"
+                stdout = "Filesystem Size\n"
             elif command.startswith("mount | grep"):
-                stdout = "192.168.0.2:/ on /mnt/sfs-demo type nfs (... )\n"
+                stdout = "192.168.0.2:/ on /mnt/sfs type nfs\n"
             elif command.startswith("ls -la "):
-                stdout = "proof.txt\nproof-2.txt\n"
-            return {
-                "host": kwargs["host"],
-                "port": 22,
-                "username": kwargs["username"],
-                "command": command,
-                "exit_status": 0,
-                "stdout": stdout,
-                "stderr": "",
-            }
+                stdout = "proof.txt\n"
+            return {"host": kwargs["host"], "port": 22, "username": "root", "command": command, "exit_status": 0, "stdout": stdout, "stderr": ""}
 
     fake_ssh = FakeWorkflowSshService()
     monkeypatch.setattr(
@@ -1276,57 +1067,48 @@ def test_sfs_create_accessible_share_orchestrates_workflow(
     )
     monkeypatch.setattr(service_factory, "get_ssh_service", lambda: fake_ssh)
 
-    result = sfs_router.sfs_create_accessible_share(
+    result = sfs_router.sfs_create_share(
         region="la-south-2",
         client_cidr="189.40.74.88/32",
         share_name="demo-share",
-        access_vm_name="demo-share-client",
-        access_vm_password="Secret123!",
     )
 
-    assert result["share"]["id"] == "share-1"
-    assert result["share"]["export_location"] == "192.168.0.2:/"
-    assert result["access_vm"]["public_ip"] == "101.44.13.13"
-    assert result["access_vm"]["password"] == "Secret123!"
-    assert result["proof"]["proof_text"] == "sfs proof 2026-04-28T01:06:31Z"
+    assert result.share["id"] == "share-1"
+    assert result.access_vm["password_returned"] is False
+    assert "password" not in result.access_vm
     assert any("mount -t nfs" in command for command in fake_ssh.commands)
 
 
-def test_obs_upload_file_calls_service(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(service_factory, "get_obs_service", lambda: FakeObsService())
+def test_ssh_exec_command_defaults_allow_unknown_host_false(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, object] = {}
 
-    result = obs_router.obs_transfer(
-        action="upload_file",
-        bucket_name="demo-bucket",
-        source_path="./payload.bin",
-        object_key="payload.bin",
-    )
+    class CapturingSshService(FakeSshService):
+        def execute(self, **kwargs) -> dict[str, object]:
+            captured.update(kwargs)
+            return super().execute(**kwargs)
 
-    assert result["key"] == "payload.bin"
-    assert result["size_bytes"] == 4
+    monkeypatch.setattr(service_factory, "get_ssh_service", lambda: CapturingSshService())
 
-
-def test_ssh_execute_calls_service(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(service_factory, "get_ssh_service", lambda: FakeSshService())
-
-    result = ssh_router.ssh_execute(
+    result = ssh_router.ssh_exec_command(
         host="10.0.0.10",
         username="root",
         command="uname -a",
     )
 
-    assert result["exit_status"] == 0
-    assert result["stdout"] == "ok"
+    assert result.exit_status == 0
+    assert captured["allow_unknown_host"] is False
 
 
 @pytest.mark.anyio
-async def test_mcp_session_can_call_obs_tool(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_mcp_session_can_call_obs_list_buckets(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(service_factory, "get_obs_service", lambda: FakeObsService())
 
     async with create_connected_server_and_client_session(
         server.mcp, raise_exceptions=True
     ) as session:
-        result = await session.call_tool("obs_manage_bucket", {"action": "list"})
+        result = await session.call_tool("obs_list_buckets", {})
 
     assert result.isError is False
     assert result.structuredContent["bucket_count"] == 1
@@ -1334,34 +1116,56 @@ async def test_mcp_session_can_call_obs_tool(monkeypatch: pytest.MonkeyPatch) ->
 
 
 @pytest.mark.anyio
-async def test_mcp_session_can_call_generic_sdk_tool(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        service_factory,
-        "get_sdk_service",
-        lambda service_name, *args, **kwargs: FakeSdkService(service_name),
-    )
-
+async def test_mcp_session_can_call_api_list_operations(monkeypatch: pytest.MonkeyPatch) -> None:
     async with create_connected_server_and_client_session(
         server.mcp, raise_exceptions=True
     ) as session:
-        result = await session.call_tool("huaweicloud_list_operations", {"service_name": "rds"})
+        result = await session.call_tool("api_list_operations", {"service": "rds", "limit": 5})
 
     assert result.isError is False
     assert result.structuredContent["service"] == "rds"
-    assert result.structuredContent["operations"][0] == "rds_demo_operation"
+    assert result.structuredContent["summary"]["read"] > 0
 
 
 @pytest.mark.anyio
-async def test_mcp_session_hides_generated_sdk_tools_by_default() -> None:
+async def test_mcp_session_exposes_default_18_tools_and_resources() -> None:
     async with create_connected_server_and_client_session(
         server.mcp, raise_exceptions=True
     ) as session:
         tools = await session.list_tools()
+        resources = await session.list_resources()
+        templates = await session.list_resource_templates()
 
     tool_names = {tool.name for tool in tools.tools}
+    assert len(tool_names) == 18
     assert "ims_list_operations" not in tool_names
+    assert "postgres_execute_sql" not in tool_names
+    assert "helm_action" not in tool_names
     assert "ecs_create_vm" in tool_names
-    assert "huaweicloud_list_operations" in tool_names
+    assert "api_read" in tool_names
+    assert "api_write" in tool_names
+    assert any(str(r.uri) == "hwc://defaults" for r in resources.resources)
+    assert any(t.uriTemplate == "hwc://defaults/{service}" for t in templates.resourceTemplates)
+
+
+@pytest.mark.anyio
+async def test_mcp_session_read_only_mode_excludes_write_tools() -> None:
+    ro_server = server.create_server(toolsets="all", read_only=True)
+    async with create_connected_server_and_client_session(
+        ro_server, raise_exceptions=True
+    ) as session:
+        tools = await session.list_tools()
+
+    assert len(tools.tools) > 11
+    for tool in tools.tools:
+        assert tool.annotations is not None
+        assert tool.annotations.readOnlyHint is True
+    names = {t.name for t in tools.tools}
+    assert "ecs_create_vm" not in names
+    assert "api_write" not in names
+    assert "ssh_exec_command" not in names
+    assert "api_read" in names
+    assert "k8s_get_logs" in names
 
 
 @pytest.mark.anyio
@@ -1380,8 +1184,6 @@ async def test_mcp_session_can_call_ecs_create_vm(monkeypatch: pytest.MonkeyPatc
                     return {"response": {"subnet": {"id": "subnet-1"}}}
                 if operation == "create_security_group":
                     return {"response": {"security_group": {"id": "sg-1"}}}
-                if operation == "create_security_group_rule":
-                    return {"response": {}}
             if self.service_name == "ims" and operation == "list_images":
                 return {
                     "response": {
@@ -1436,69 +1238,18 @@ async def test_mcp_session_can_call_ecs_create_vm(monkeypatch: pytest.MonkeyPatc
 
 
 @pytest.mark.anyio
-async def test_mcp_session_can_call_ssh_tool(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_mcp_session_can_call_ssh_tool_when_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(service_factory, "get_ssh_service", lambda: FakeSshService())
+    ssh_server = server.create_server(toolsets="default,ssh")
 
     async with create_connected_server_and_client_session(
-        server.mcp, raise_exceptions=True
+        ssh_server, raise_exceptions=True
     ) as session:
         result = await session.call_tool(
-            "ssh_execute",
+            "ssh_exec_command",
             {"host": "10.0.0.10", "username": "root", "command": "id"},
         )
 
     assert result.isError is False
     assert result.structuredContent["exit_status"] == 0
 
-
-_FULL_RESULT = {
-    "service": "vpc",
-    "display_name": "VPC",
-    "implementation": "vpc",
-    "sdk_package_root": "huaweicloudsdkvpc",
-    "api_version": "v2",
-    "available_api_versions": ["v2"],
-    "operation": "list_vpcs",
-    "credential_scope": "basic",
-    "region": "ap-southeast-1",
-    "endpoint": "https://vpc.example.com",
-    "response": {"vpcs": [{"id": "1", "description": None}]},
-}
-
-
-class _FullEnvelopeService:
-    def call_operation(self, operation, parameters=None, fields=None):
-        return dict(_FULL_RESULT)
-
-
-def test_generic_call_operation_returns_slim_envelope_by_default(monkeypatch) -> None:
-    monkeypatch.setattr(
-        service_factory, "get_resolved_sdk_service", lambda *a, **k: _FullEnvelopeService()
-    )
-
-    result = api_router.huaweicloud_call_operation(service_name="vpc", operation="list_vpcs")
-
-    assert set(result) == {"service", "operation", "region", "response"}
-    assert result["response"] == {"vpcs": [{"id": "1"}]}
-
-
-def test_generic_call_operation_verbose_returns_full_envelope(monkeypatch) -> None:
-    monkeypatch.setattr(
-        service_factory, "get_resolved_sdk_service", lambda *a, **k: _FullEnvelopeService()
-    )
-
-    result = api_router.huaweicloud_call_operation(
-        service_name="vpc", operation="list_vpcs", verbose=True
-    )
-
-    assert result == _FULL_RESULT
-
-
-def test_generated_call_operation_returns_slim_envelope(monkeypatch) -> None:
-    monkeypatch.setattr(service_factory, "get_sdk_service", lambda *a, **k: _FullEnvelopeService())
-    _, _, vpc_call_operation = api_router.make_generated_sdk_tools("vpc")
-
-    result = vpc_call_operation(operation="list_vpcs")
-
-    assert "endpoint" not in result
-    assert result["response"] == {"vpcs": [{"id": "1"}]}

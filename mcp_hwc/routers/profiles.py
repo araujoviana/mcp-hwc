@@ -1,30 +1,55 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import Annotated
+
+from mcp.types import ToolAnnotations
+from pydantic import Field
 
 from mcp_hwc.core import profiles as profiles_core
 from mcp_hwc.core import service_factory
+from mcp_hwc.core.tool_registry import ToolRegistry
+from mcp_hwc.schemas.outputs import ProfileListOutput, ProfileSwitchOutput
 
-if TYPE_CHECKING:
-    from mcp.server.fastmcp import FastMCP
+_RO_LOCAL = ToolAnnotations(
+    readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False
+)
+_WRITE_IDEMPOTENT_LOCAL = ToolAnnotations(
+    readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False
+)
 
 
-def hwc_list_profiles() -> dict[str, object]:
-    """List available Huawei Cloud credential profiles (.env plus .env.<name> files) and which one is active."""
-    return service_factory._run_tool_call(profiles_core.list_profiles)
+def account_list_profiles() -> ProfileListOutput:
+    """List configured credential profiles (.env*) and which profile is active."""
+    result = service_factory._run_tool_call(profiles_core.list_profiles)
+    return ProfileListOutput.model_validate(result)
 
 
-def hwc_switch_profile(name: str) -> dict[str, object]:
-    """Switch the active Huawei Cloud account to the given credential profile. All subsequent tool calls use the new account. Returns the profile name and a masked access key, never secrets."""
+def account_switch_profile(
+    name: Annotated[
+        str,
+        Field(description="Profile name (e.g. default, work)."),
+    ],
+) -> ProfileSwitchOutput:
+    """Switch active Huawei Cloud credential profile and reset cached service clients."""
 
     def switch() -> dict[str, object]:
         result = profiles_core.switch_profile(name)
         service_factory.clear_caches()
         return result
 
-    return service_factory._run_tool_call(switch)
+    return ProfileSwitchOutput.model_validate(service_factory._run_tool_call(switch))
 
 
-def register_profile_tools(mcp: FastMCP):
-    mcp.tool()(hwc_list_profiles)
-    mcp.tool()(hwc_switch_profile)
+def register_profile_tools(registry: ToolRegistry) -> None:
+    registry.tool(
+        "account",
+        name="account_list_profiles",
+        title="List Account Profiles",
+        annotations=_RO_LOCAL,
+    )(account_list_profiles)
+    registry.tool(
+        "account",
+        name="account_switch_profile",
+        title="Switch Account Profile",
+        annotations=_WRITE_IDEMPOTENT_LOCAL,
+    )(account_switch_profile)

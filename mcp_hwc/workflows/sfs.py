@@ -111,7 +111,8 @@ def create_accessible_share(
     availability_zone: str | None = None,
     access_vm_name: str | None = None,
     access_vm_password: str | None = None,
-    mount_path: str = "/mnt/sfs-demo",
+    return_password: bool = False,
+    mount_path: str = "/mnt/sfs",
 ) -> dict[str, object]:
     if size_gb <= 0:
         raise ValueError("size_gb must be greater than zero")
@@ -314,6 +315,22 @@ def create_accessible_share(
         mount_path=mount_path,
     )
 
+    vm_info: dict[str, object] = {
+        "id": server.get("id"),
+        "name": server.get("name") or resolved_vm_name,
+        "availability_zone": vm_az,
+        "image_id": image["id"],
+        "flavor_id": flavor["id"],
+        "private_ip": private_ip,
+        "public_ip": public_ip,
+        "username": "root",
+        "password_returned": bool(return_password),
+        "mount_path": mount_path,
+        "ssh_allowed_cidr": client_cidr,
+    }
+    if return_password:
+        vm_info["password"] = resolved_vm_password
+
     return {
         "region": region,
         "share": {
@@ -327,18 +344,6 @@ def create_accessible_share(
             "security_group_id": security_group_id,
             "allowed_mount_cidr": subnet_cidr,
         },
-        "access_vm": {
-            "id": server.get("id"),
-            "name": server.get("name") or resolved_vm_name,
-            "availability_zone": vm_az,
-            "image_id": image["id"],
-            "flavor_id": flavor["id"],
-            "private_ip": private_ip,
-            "public_ip": public_ip,
-            "username": "root",
-            "password": resolved_vm_password,
-            "mount_path": mount_path,
-            "ssh_allowed_cidr": client_cidr,
-        },
+        "access_vm": vm_info,
         "proof": mount_result,
     }

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import decimal
+import os
 from collections.abc import Callable
 from functools import lru_cache
 from pathlib import Path
@@ -122,6 +123,15 @@ def get_resolved_sdk_service(
     )
 
 
+def get_cli_backend_from_env() -> str:
+    return os.getenv("MCP_HWC_CLI_BACKEND", "").strip() or "auto"
+
+
+def get_cli_image_from_env(tool_name: str) -> str | None:
+    env_var = f"MCP_HWC_{tool_name.upper()}_IMAGE"
+    return os.getenv(env_var, "").strip() or DEFAULT_TOOL_IMAGES.get(tool_name)
+
+
 def execute_cli_tool(
     tool_name: str,
     args: list[str],
@@ -207,7 +217,7 @@ def _run_tool_call(call: Callable[[], T]) -> T:
         if "subeni quota is 0" in msg or "Eni network is not supported" in msg:
             msg += (
                 ". Try using a different flavor that supports ENI. "
-                "You can use `ecs_list_compatible_flavors` with `eni_required=True` to find one."
+                "You can use `ecs_list_flavors` with `eni_required=True` to find one."
             )
         raise ToolError(msg) from exc
 

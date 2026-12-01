@@ -1,38 +1,61 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import re
+from typing import Annotated
 
-from mcp_hwc.cloud_services.compute import (
-    list_compatible_ecs_flavors,
-)
+from mcp.types import ToolAnnotations
+from pydantic import Field
+
+from mcp_hwc.cloud_services.compute import list_compatible_ecs_flavors
 from mcp_hwc.core import service_factory
+from mcp_hwc.core.tool_registry import ToolRegistry
+from mcp_hwc.schemas.outputs import FlavorListOutput, VmCreateOutput
 from mcp_hwc.workflows.ecs import create_ecs_vm
 
-if TYPE_CHECKING:
-    from mcp.server.fastmcp import FastMCP
+_RO_CLOUD = ToolAnnotations(
+    readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True
+)
+_WRITE_CREATE_CLOUD = ToolAnnotations(
+    readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True
+)
+
+_UUID_RE = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+)
 
 
-def ecs_list_compatible_flavors(
-    region: str,
-    min_cpu: int | None = None,
-    min_ram_gb: int | None = None,
-    eni_required: bool = False,
-    availability_zone: str | None = None,
-    limit: int = 25,
-    project_id: str | None = None,
-    endpoint: str | None = None,
-) -> dict[str, object]:
-    """List ECS flavors filtered by CPU, RAM, ENI support, and availability zone."""
-    return service_factory._run_tool_call(
+def ecs_list_flavors(
+    region: Annotated[
+        str,
+        Field(description="Region code or alias."),
+    ],
+    min_cpu: Annotated[
+        int | None,
+        Field(description="Minimum vCPUs.", ge=1),
+    ] = None,
+    min_ram_gb: Annotated[
+        int | None,
+        Field(description="Minimum RAM (GiB).", ge=1),
+    ] = None,
+    eni_required: Annotated[
+        bool,
+        Field(description="Require ENI support."),
+    ] = False,
+    availability_zone: Annotated[
+        str | None,
+        Field(description="Filter by AZ."),
+    ] = None,
+    limit: Annotated[
+        int,
+        Field(description="Max results (1-100).", ge=1, le=100),
+    ] = 25,
+) -> FlavorListOutput:
+    """List compatible ECS instance flavors filtered by CPU, RAM, ENI, and AZ."""
+    result = service_factory._run_tool_call(
         lambda: {
             "region": region,
             "flavors": list_compatible_ecs_flavors(
-                service_factory.get_sdk_service(
-                    "ecs",
-                    region=region,
-                    project_id=project_id,
-                    endpoint=endpoint,
-                ),
+                service_factory.get_sdk_service("ecs", region=region),
                 min_cpu=min_cpu,
                 min_ram_gb=min_ram_gb,
                 eni_required=eni_required,
@@ -41,42 +64,70 @@ def ecs_list_compatible_flavors(
             ),
         }
     )
+    return FlavorListOutput.model_validate(result)
 
 
 def ecs_create_vm(
-    region: str,
-    name: str | None = None,
-    public_access: bool = True,
-    ssh_cidr: str | None = None,
-    admin_password: str | None = None,
-    return_password: bool = False,
-    vpc_id: str | None = None,
-    subnet_id: str | None = None,
-    security_group_id: str | None = None,
-    image_id: str | None = None,
-    image_hint: str | None = "Ubuntu",
-    flavor_id: str | None = None,
-    flavor_hint: str | None = None,
-    availability_zone: str | None = None,
-    root_volume_type: str = "GPSSD",
-    root_volume_size_gb: int = 40,
-    bandwidth_size_mbit: int = 5,
-    wait: bool = False,
-) -> dict[str, object]:
-    """Create a small ECS VM from minimal input and hide routine SDK payload details.
+    region: Annotated[
+        str,
+        Field(description="Region code or alias."),
+    ],
+    name: Annotated[
+        str | None,
+        Field(description="VM name (auto-generated if omitted)."),
+    ] = None,
+    flavor: Annotated[
+        str | None,
+        Field(description="Flavor ID or hint (e.g. c6.large.2)."),
+    ] = None,
+    image: Annotated[
+        str | None,
+        Field(description="Image UUID or OS hint."),
+    ] = "Ubuntu",
+    public_access: Annotated[
+        bool,
+        Field(description="Attach billed public EIP (default false)."),
+    ] = False,
+    ssh_cidr: Annotated[
+        str | None,
+        Field(description="Explicit CIDR for TCP/22 (never auto 0.0.0.0/0)."),
+    ] = None,
+    vpc_id: Annotated[
+        str | None,
+        Field(description="Existing VPC ID."),
+    ] = None,
+    subnet_id: Annotated[
+        str | None,
+        Field(description="Existing subnet ID."),
+    ] = None,
+    security_group_id: Annotated[
+        str | None,
+        Field(description="Existing security group ID."),
+    ] = None,
+    root_volume_size_gb: Annotated[
+        int,
+        Field(description="Root GPSSD size (GiB).", ge=40),
+    ] = 40,
+    wait: Annotated[
+        bool,
+        Field(description="Wait until ACTIVE and return IPs."),
+    ] = False,
+) -> VmCreateOutput:
+    """Provision an ECS VM with safe defaults (private by default, no auto 0.0.0.0/0 SSH)."""
+    flavor_id = flavor if flavor and "." in flavor and " " not in flavor else None
+    flavor_hint = None if flavor_id else flavor
 
-    To SSH in later, pass admin_password (and reuse it as password for ssh_*) or
-    return_password=true; otherwise the generated password is discarded.
-    """
-    return service_factory._run_tool_call(
+    image_id = image if image and _UUID_RE.match(image.strip()) else None
+    image_hint = None if image_id else image
+
+    result = service_factory._run_tool_call(
         lambda: create_ecs_vm(
             service_factory=service_factory.get_resolved_sdk_service,
             region=region,
             name=name,
             public_access=public_access,
             ssh_cidr=ssh_cidr,
-            admin_password=admin_password,
-            return_password=return_password,
+            return_password=False,
             vpc_id=vpc_id,
             subnet_id=subnet_id,
             security_group_id=security_group_id,
@@ -84,15 +135,23 @@ def ecs_create_vm(
             image_hint=image_hint,
             flavor_id=flavor_id,
             flavor_hint=flavor_hint,
-            availability_zone=availability_zone,
-            root_volume_type=root_volume_type,
             root_volume_size_gb=root_volume_size_gb,
-            bandwidth_size_mbit=bandwidth_size_mbit,
             wait=wait,
         )
     )
+    return VmCreateOutput.model_validate(result)
 
 
-def register_compute_tools(mcp: FastMCP) -> None:
-    mcp.tool()(ecs_list_compatible_flavors)
-    mcp.tool()(ecs_create_vm)
+def register_compute_tools(registry: ToolRegistry) -> None:
+    registry.tool(
+        "compute",
+        name="ecs_list_flavors",
+        title="List ECS Flavors",
+        annotations=_RO_CLOUD,
+    )(ecs_list_flavors)
+    registry.tool(
+        "compute",
+        name="ecs_create_vm",
+        title="Create ECS VM",
+        annotations=_WRITE_CREATE_CLOUD,
+    )(ecs_create_vm)

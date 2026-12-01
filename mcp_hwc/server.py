@@ -2,14 +2,16 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 
 from mcp.server.fastmcp import FastMCP
 
+from mcp_hwc.core.defaults import _SERVICE_DEFAULTS, resolve_service_defaults
+from mcp_hwc.core.tool_registry import ToolRegistry, parse_read_only_flag, parse_toolsets
 from mcp_hwc.routers.api import register_api_tools
 from mcp_hwc.routers.compute import register_compute_tools
 from mcp_hwc.routers.containers import register_containers_tools
-from mcp_hwc.routers.database import register_database_tools
 from mcp_hwc.routers.k8s import register_k8s_tools
 from mcp_hwc.routers.mrs import register_mrs_tools
 from mcp_hwc.routers.obs import register_obs_tools
@@ -20,48 +22,79 @@ from mcp_hwc.routers.serverless import register_serverless_tools
 from mcp_hwc.routers.sfs import register_sfs_tools
 from mcp_hwc.routers.ssh import register_ssh_tools
 
-_GENERATED_SERVICE_TOOL_ENV = "MCP_HWC_ENABLE_SERVICE_TOOLS"
 _MCP_INSTRUCTIONS = (
-    "Ask for as little as possible. When the user asks to create or configure a "
-    "Huawei Cloud service, infer and create prerequisites automatically, reuse "
-    "existing resources when safe, and only ask follow-up questions when the "
-    "missing choice materially changes region, security, cost, deletion risk, or "
-    "required secrets.\n\n"
-    "Default to end-to-end provisioning instead of stopping at schema discovery. "
-    "That includes VPCs, subnets, security groups, routes, images, node pools, "
-    "public access, load balancers, storage, backups, and KMS resources when the "
-    "requested service depends on them.\n\n"
-    "Prefer direct workflow tools over raw SDK calls: `ecs_create_vm` for compute, "
-    "`sfs_create_accessible_share` for shared storage, `swr_upload_image` for containers, "
-    "`functiongraph_deploy_code` for serverless, `cce_get_kubeconfig` + `k8s_*`/`helm_*` for Kubernetes, "
-    "`obs_*` for object storage, `lts_query_logs` for observability, and `ssh_*` for post-provisioning. "
-    "Use raw SDK tools only for uncommon operations or when a workflow helper cannot express the request.\n\n"
-    "The default MCP catalog hides generated per-service SDK tools to save context. "
-    f"Set `{_GENERATED_SERVICE_TOOL_ENV}=all` or a comma-separated service allowlist to expose them. "
-    "Generic `huaweicloud_*` SDK tools remain available.\n\n"
-    "Use `huaweicloud_list_services` to discover supported services and aliases, "
-    "`huaweicloud_summarize_capabilities` to inspect service capabilities, "
-    "`huaweicloud_resolve_defaults` for least-input profiles, and generic `huaweicloud_*` tools "
-    "(`list_operations`, `describe_operation`, `call_operation`) for direct SDK access."
+    "Manage Huawei Cloud safely with minimal inputs. Prefer dedicated workflow tools "
+    "(`ecs_create_vm`, `ecs_list_flavors`, `obs_*`, `lts_query_logs`) when available, "
+    "and use `api_list_operations` -> `api_describe_operation` -> `api_read` / `api_write` "
+    "for any of the 194 supported Huawei Cloud SDK services.\n\n"
+    "Before provisioning billed resources (EIPs, VMs, databases, storage), changing network "
+    "exposure (such as opening SSH CIDRs), or running destructive operations, confirm cost, "
+    "exposure, or deletion impact with the user when it is ambiguous or unrequested.\n\n"
+    "Use `api_read` for read-only operations and `api_write` for state changes. "
+    "Optional toolsets (`kubernetes`, `containers`, `serverless`, `bigdata`, `pricing`, "
+    "`sfs`, `ssh`) can be enabled via `MCP_HWC_TOOLSETS` or `--toolsets`. "
+    "Set `MCP_HWC_READ_ONLY=1` or `--read-only` to expose read-only tools only."
 )
 
 
-def create_server() -> FastMCP:
+def build_tool_registry(*, read_only: bool = False) -> ToolRegistry:
+    registry = ToolRegistry()
+    register_profile_tools(registry)
+    register_api_tools(registry)
+    register_compute_tools(registry)
+    register_obs_tools(registry)
+    register_observability_tools(registry, read_only=read_only)
+    register_k8s_tools(registry)
+    register_containers_tools(registry)
+    register_serverless_tools(registry)
+    register_mrs_tools(registry)
+    register_pricing_tools(registry)
+    register_sfs_tools(registry)
+    register_ssh_tools(registry)
+    return registry
+
+
+def create_server(
+    *,
+    toolsets: str | None = None,
+    read_only: bool | None = None,
+) -> FastMCP:
     """Create and configure the Huawei Cloud MCP server instance."""
+    enabled_toolsets = parse_toolsets(
+        toolsets if toolsets is not None else os.getenv("MCP_HWC_TOOLSETS")
+    )
+    is_read_only = (
+        read_only if read_only is not None else parse_read_only_flag(os.getenv("MCP_HWC_READ_ONLY"))
+    )
+
     server = FastMCP("huawei-cloud", instructions=_MCP_INSTRUCTIONS)
-    register_obs_tools(server)
-    register_k8s_tools(server)
-    register_pricing_tools(server)
-    register_mrs_tools(server)
-    register_profile_tools(server)
-    register_compute_tools(server)
-    register_api_tools(server)
-    register_serverless_tools(server)
-    register_database_tools(server)
-    register_sfs_tools(server)
-    register_observability_tools(server)
-    register_containers_tools(server)
-    register_ssh_tools(server)
+    registry = build_tool_registry(read_only=is_read_only)
+    registry.apply_to(server, enabled_toolsets=enabled_toolsets, read_only=is_read_only)
+
+    @server.resource(
+        "hwc://defaults",
+        name="defaults-index",
+        description="List Huawei Cloud services with curated safe defaults.",
+        mime_type="application/json",
+    )
+    def list_defaults_resource() -> str:
+        return json.dumps(
+            {
+                "services": sorted(_SERVICE_DEFAULTS),
+                "uri_template": "hwc://defaults/{service}",
+            },
+            indent=2,
+        )
+
+    @server.resource(
+        "hwc://defaults/{service}",
+        name="service-defaults",
+        description="Curated safe least-input defaults for a Huawei Cloud service.",
+        mime_type="application/json",
+    )
+    def get_service_defaults_resource(service: str) -> str:
+        return json.dumps(resolve_service_defaults(service, exposure="private"), indent=2)
+
     return server
 
 
@@ -74,15 +107,31 @@ def generate_config() -> None:
     print(json.dumps(config, indent=2))
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Huawei Cloud MCP Server")
     parser.add_argument(
         "--generate-config", action="store_true", help="Generate MCP client configuration"
     )
-    args, _unknown = parser.parse_known_args()
+    parser.add_argument(
+        "--toolsets",
+        default=None,
+        help="Comma-separated toolsets to expose (overrides MCP_HWC_TOOLSETS).",
+    )
+    parser.add_argument(
+        "--read-only",
+        action="store_true",
+        default=None,
+        help="Expose only read-only tools (overrides MCP_HWC_READ_ONLY).",
+    )
+    args, _unknown = parser.parse_known_args(argv)
 
     if args.generate_config:
         generate_config()
         return
 
-    mcp.run(transport="stdio")
+    server = (
+        mcp
+        if args.toolsets is None and args.read_only is None
+        else create_server(toolsets=args.toolsets, read_only=args.read_only)
+    )
+    server.run(transport="stdio")

@@ -261,4 +261,14 @@ class ToolRegistry:
             if tool.annotations is not None:
                 kwargs["annotations"] = tool.annotations
             mcp.tool(**kwargs)(tool.fn)
+            tool_manager = getattr(mcp, "_tool_manager", None)
+            tools_map = getattr(tool_manager, "_tools", None)
+            if isinstance(tools_map, dict) and tool.name in tools_map:
+                registered = tools_map[tool.name]
+                if isinstance(getattr(registered, "parameters", None), dict):
+                    registered.parameters = strip_redundant_schema_titles(registered.parameters)
+                if isinstance(getattr(registered, "output_schema", None), dict):
+                    registered.output_schema = strip_redundant_schema_titles(
+                        registered.output_schema
+                    )
         return resolved

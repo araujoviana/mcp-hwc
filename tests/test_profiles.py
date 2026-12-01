@@ -98,5 +98,5 @@ def test_profile_tools_registered_in_mcp() -> None:
     from mcp_hwc.server import mcp
 
     tool_names = {t.name for t in mcp._tool_manager.list_tools()}
-    expected = {"hwc_list_profiles", "hwc_switch_profile"}
+    expected = {"account_list_profiles", "account_switch_profile"}
     assert expected.issubset(tool_names), f"Missing tools: {expected - tool_names}"

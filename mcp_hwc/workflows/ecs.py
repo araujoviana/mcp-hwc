@@ -26,7 +26,7 @@ def create_ecs_vm(
     service_factory: SdkServiceFactory,
     region: str,
     name: str | None = None,
-    public_access: bool = True,
+    public_access: bool = False,
     ssh_cidr: str | None = None,
     admin_password: str | None = None,
     return_password: bool = False,
@@ -53,9 +53,7 @@ def create_ecs_vm(
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
     resolved_name = name or f"mcp-ecs-{timestamp}"
     resolved_password = admin_password or generate_secret_password("McpEcs")
-    resolved_ssh_cidr = (
-        ssh_cidr if ssh_cidr is not None else ("0.0.0.0/0" if public_access else None)
-    )
+    resolved_ssh_cidr = ssh_cidr
 
     vpc_service = service_factory("vpc", region=region)
     ims_service = service_factory("ims", region=region)
@@ -164,9 +162,9 @@ def create_ecs_vm(
     elif not admin_password:
         result["next_steps"].append(
             "The generated root password was discarded, so SSH login will not work with it. "
-            "To regain access, call huaweicloud_call_operation with service=ecs, "
-            "operation=reset_server_password, server_id=<server id> and "
-            "body.reset_password.new_password=<new password>, then reuse that password "
+            "To regain access, call api_write with service='ecs', "
+            "operation='reset_server_password', parameters={'server_id': '<server id>', "
+            "'body': {'reset_password': {'new_password': '<new password>'}}}, then reuse that password "
             "in the ssh_* tools."
         )
     if resolved_ssh_cidr == "0.0.0.0/0":
