@@ -19,10 +19,10 @@ While the project is pre-1.0 (`0.x.y`), breaking changes are expected and bump M
 - `project_id` is resolved automatically by the Huawei SDK through IAM when the region is known; if ambiguous, pass an explicit `project_id` tool argument rather than asking for an environment variable.
 - For IAM and other global-account flows, prefer automatic region-based domain discovery first; fall back to an explicit `domain_id` tool argument only when needed.
 
-## Toolsets & Read-Only Mode (0.5.0)
+## Toolsets & Read-Only Mode (0.6.0)
 
-- Default toolsets (`account`, `api`, `compute`, `storage`, `observability`) expose 18 tools.
-- Opt-in toolsets (`kubernetes`, `containers`, `serverless`, `bigdata`, `pricing`, `sfs`, `ssh`) are enabled via `MCP_HWC_TOOLSETS` or `--toolsets`.
+- All toolsets are enabled by default (39 tools). `MCP_HWC_TOOLSETS` / `--toolsets` only narrow the catalog.
+- `MCP_HWC_TOOLSETS=default` selects the slim core catalog (`account`, `api`, `compute`, `storage`, `observability`; 18 tools). The remaining toolsets are `kubernetes`, `containers`, `serverless`, `bigdata`, `pricing`, `sfs`, `ssh`.
 - Read-only mode (`MCP_HWC_READ_ONLY=1` or `--read-only`) exposes only read-only tools and skips OBS spooling in `lts_query_logs` / `mrs_run_sql`.
 - `MCP_HWC_ENABLE_SERVICE_TOOLS`, `postgres_execute_sql`, `helm_action`, and `huaweicloud_resolve_defaults` were removed; per-service `*_list_operations`, `*_describe_operation`, and `*_call_operation` tools no longer exist.
 

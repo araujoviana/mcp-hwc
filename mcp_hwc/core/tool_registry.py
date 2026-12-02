@@ -9,6 +9,8 @@ from typing import Any
 
 from mcp.types import ToolAnnotations
 
+# The slim "core" catalog. Selected explicitly with ``MCP_HWC_TOOLSETS=default``;
+# an unset/empty spec now exposes every toolset (see ``parse_toolsets``).
 DEFAULT_TOOLSETS: tuple[str, ...] = (
     "account",
     "api",
@@ -72,13 +74,17 @@ def parse_toolsets(
     default_toolsets: tuple[str, ...] = DEFAULT_TOOLSETS,
     all_toolsets: tuple[str, ...] = ALL_TOOLSETS,
 ) -> set[str]:
-    """Parse a comma-separated toolset specification into a validated set of names."""
+    """Parse a comma-separated toolset specification into a validated set of names.
+
+    An unset or empty specification enables every toolset. ``default`` selects only
+    the slim core catalog, and ``all`` / ``*`` select every toolset explicitly.
+    """
     if raw is None or not raw.strip():
-        return set(default_toolsets)
+        return set(all_toolsets)
 
     tokens = [part.strip().lower() for part in raw.split(",") if part.strip()]
     if not tokens:
-        return set(default_toolsets)
+        return set(all_toolsets)
 
     valid_toolsets = set(all_toolsets)
     resolved: set[str] = set()

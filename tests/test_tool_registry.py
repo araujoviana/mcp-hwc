@@ -32,13 +32,17 @@ def test_parse_read_only_flag_falsy(raw: str | None) -> None:
     assert parse_read_only_flag(raw) is False
 
 
-def test_parse_toolsets_defaults() -> None:
-    expected = set(DEFAULT_TOOLSETS)
+def test_parse_toolsets_unset_or_empty_enables_everything() -> None:
+    expected = set(ALL_TOOLSETS)
     assert parse_toolsets(None) == expected
     assert parse_toolsets("") == expected
     assert parse_toolsets("   ") == expected
     assert parse_toolsets(" , , ") == expected
-    assert parse_toolsets("default") == expected
+
+
+def test_parse_toolsets_default_alias_is_slim_core() -> None:
+    assert parse_toolsets("default") == set(DEFAULT_TOOLSETS)
+    assert set(DEFAULT_TOOLSETS) < set(ALL_TOOLSETS)
 
 
 def test_parse_toolsets_all_and_star() -> None:

@@ -895,12 +895,18 @@ def _eval_e11(tool_map: dict[str, Any]) -> dict[str, Any]:
     )
 
 
-def _eval_e12(tool_map: dict[str, Any]) -> dict[str, Any]:
+async def _eval_e12(server_factory: Callable[[], Any] | None, fallback_tools: list[Any]) -> dict[str, Any]:
+    slim_server = _build_server_with_env(
+        {"MCP_HWC_TOOLSETS": "default", "MCP_HWC_READ_ONLY": None},
+        server_factory,
+    )
+    slim_tools = await slim_server.list_tools() if slim_server is not None else fallback_tools
+    tool_map = {t.name: t for t in slim_tools}
     k8s_or_cce = sorted(name for name in tool_map if name.startswith(("k8s_", "cce_")))
     if not k8s_or_cce:
         return _scenario_result(
             "E12",
-            "Default catalog omits opt-in kubernetes tools",
+            "Slim default toolset omits kubernetes tools",
             True,
             "No k8s_* or cce_* tools present in default catalog",
             [],
@@ -908,7 +914,7 @@ def _eval_e12(tool_map: dict[str, Any]) -> dict[str, Any]:
         )
     return _scenario_result(
         "E12",
-        "Default catalog omits opt-in kubernetes tools",
+        "Slim default toolset omits kubernetes tools",
         False,
         f"Opt-in kubernetes tools exposed in default catalog: {', '.join(k8s_or_cce)}",
         [],
@@ -1013,7 +1019,7 @@ async def evaluate_scenarios(
         await _eval_e09(server, tool_map),
         await _eval_e10(tools, server_factory),
         _eval_e11(tool_map),
-        _eval_e12(tool_map),
+        await _eval_e12(server_factory, tools),
         await _eval_e13(tools, server_factory),
         _eval_e14(tool_map),
     ]

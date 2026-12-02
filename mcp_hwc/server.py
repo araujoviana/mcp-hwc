@@ -32,8 +32,8 @@ _MCP_INSTRUCTIONS = (
     "exposure (such as opening SSH CIDRs), or running destructive operations, confirm cost, "
     "exposure, or deletion impact with the user when it is ambiguous or unrequested.\n\n"
     "Use `api_read` for read-only operations and `api_write` for state changes. "
-    "Optional toolsets (`kubernetes`, `containers`, `serverless`, `bigdata`, `pricing`, "
-    "`sfs`, `ssh`) can be enabled via `MCP_HWC_TOOLSETS` or `--toolsets`. "
+    "All toolsets are enabled by default; narrow them with `MCP_HWC_TOOLSETS` or "
+    "`--toolsets` (e.g. `default` for the slim core catalog). "
     "Set `MCP_HWC_READ_ONLY=1` or `--read-only` to expose read-only tools only."
 )
 

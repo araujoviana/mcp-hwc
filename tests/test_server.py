@@ -1123,14 +1123,15 @@ async def test_mcp_session_can_call_api_list_operations(monkeypatch: pytest.Monk
 
 
 @pytest.mark.anyio
-async def test_mcp_session_exposes_default_18_tools_and_resources() -> None:
+async def test_mcp_session_exposes_all_tools_by_default_and_resources() -> None:
     async with Client(server.mcp) as session:
         tools = await session.list_tools()
         resources = await session.list_resources()
         templates = await session.list_resource_templates()
 
     tool_names = {tool.name for tool in tools.tools}
-    assert len(tool_names) == 18
+    assert len(tool_names) == 39
+    assert {"k8s_get_logs", "ssh_exec_command", "swr_push_image"} <= tool_names
     assert "ims_list_operations" not in tool_names
     assert "postgres_execute_sql" not in tool_names
     assert "helm_action" not in tool_names
