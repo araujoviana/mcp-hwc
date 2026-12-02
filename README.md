@@ -69,6 +69,7 @@ Set variables in `.env` (or the file named by `MCP_HWC_ENV_FILE`) or export them
 | :--- | :--- |
 | `HWC_REGION` | Default region, such as `sa-brazil-1`. Inferred when omitted. |
 | `HWC_PROJECT_ID` | Project ID. Resolved through IAM when omitted. |
+| `MCP_HWC_MAX_OUTPUT_CHARS` | Default output budget in characters (20000). See [Output size](#output-size). |
 | `MCP_HWC_ENV_FILE` | Path to a custom `.env` file. |
 | `MCP_HWC_CLI_BACKEND` | How CLI-based tools run: `auto`, `local` or `container`. |
 | `MCP_HWC_KUBECTL_IMAGE` | Image used when `kubectl` runs in a container. |
@@ -112,6 +113,14 @@ MCP_HWC_TOOLSETS=compute,storage            # only what you list
 
 Default values for common services, such as safe settings for a new VM, are published as MCP resources: `hwc://defaults` lists the services and `hwc://defaults/{service}` returns the recommended settings for one.
 
+## Output size
+
+Large results are cut so one call cannot fill the model's context. The budget is **20,000 characters** (about 5k tokens). Change it for everything with `MCP_HWC_MAX_OUTPUT_CHARS`, or for one call with the `max_output_chars` argument. The ceiling is 1,000,000.
+
+- **Text output** (`ssh_exec_command`, `k8s_get_logs`, `k8s_exec_pod`, `k8s_get_resource`): the middle is cut and the start and end are kept, since errors usually sit at the end. The text says how many characters were left out.
+- **Structured results** (`api_read`, `api_write`, `api_wait_condition`, `kubectl ... -o json`): lists are shortened to as many items as fit. The response then carries a `truncated` field with the real totals, so the assistant knows more exists.
+- **`fields`** on `api_read` and `api_write` keeps only the keys you name, for example `["id", "name"]` or a dotted path such as `"security_groups.name"`. It is the best way to read a long list in full, and when it is set `api_read` no longer caps the number of items. A name that matches nothing is an error that lists the keys that do exist.
+
 ## Safety
 
 - **Read-only mode.** `MCP_HWC_READ_ONLY=1` (or `--read-only`) hides every tool that can change something and stops large results from being written to OBS.
@@ -119,7 +128,11 @@ Default values for common services, such as safe settings for a new VM, are publ
 - **Safe defaults.** `ecs_create_vm` creates private VMs and never opens SSH to `0.0.0.0/0` unless you give an `ssh_cidr`. `sfs_create_share` does not return the share password, and `ssh_*` tools reject unknown hosts when `allow_unknown_host` is false.
 - **Secrets stay out of output.** Passwords and tokens are masked in CLI output, and the container backend logs out of Docker when it finishes.
 
-## Upgrading from 0.4.x
+## Upgrading
+
+**0.7.0**: `api_wait_condition` no longer returns `last_result` (the whole response, which duplicated `value`). Responses that were shortened now report it in a `truncated` field; before, the notice was lost on the way out. `api_list_services` matches names and aliases only, and returns a short list unless you pass a `query`.
+
+### From 0.4.x
 
 0.5.0 renamed and removed tools. `MCP_HWC_ENABLE_SERVICE_TOOLS`, `postgres_execute_sql` and `helm_action` are gone, and so are the per-service `*_list_operations`, `*_describe_operation` and `*_call_operation` tools. Use the `api_*` tools instead.
 

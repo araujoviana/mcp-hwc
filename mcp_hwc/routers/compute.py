@@ -24,6 +24,14 @@ _UUID_RE = re.compile(
 )
 
 
+def _without_duplicate_id(flavors: list[dict[str, object]]) -> list[dict[str, object]]:
+    """Huawei flavor ids equal their names; keep ``id`` only when it carries new information."""
+    return [
+        {k: v for k, v in flavor.items() if not (k == "id" and v == flavor.get("name"))}
+        for flavor in flavors
+    ]
+
+
 def ecs_list_flavors(
     region: Annotated[
         str,
@@ -54,13 +62,15 @@ def ecs_list_flavors(
     result = service_factory._run_tool_call(
         lambda: {
             "region": region,
-            "flavors": list_compatible_ecs_flavors(
-                service_factory.get_sdk_service("ecs", region=region),
-                min_cpu=min_cpu,
-                min_ram_gb=min_ram_gb,
-                eni_required=eni_required,
-                az=availability_zone,
-                limit=limit,
+            "flavors": _without_duplicate_id(
+                list_compatible_ecs_flavors(
+                    service_factory.get_sdk_service("ecs", region=region),
+                    min_cpu=min_cpu,
+                    min_ram_gb=min_ram_gb,
+                    eni_required=eni_required,
+                    az=availability_zone,
+                    limit=limit,
+                )
             ),
         }
     )

@@ -6,6 +6,7 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from mcp_hwc.core import service_factory
+from mcp_hwc.core.output_limits import MaxOutputChars, truncate_text
 from mcp_hwc.core.tool_registry import ToolRegistry
 from mcp_hwc.schemas.outputs import SshExecOutput, SshTransferOutput
 
@@ -35,6 +36,7 @@ def ssh_exec_command(
         Field(description="Trust and pin unknown host key on first use (default false)."),
     ] = False,
     command_timeout: Annotated[int, Field(description="Execution timeout in seconds.", ge=1)] = 300,
+    max_output_chars: MaxOutputChars = None,
 ) -> SshExecOutput:
     """Execute a shell command on a remote host over SSH (strict host-key check by default)."""
     result = service_factory._run_tool_call(
@@ -49,6 +51,8 @@ def ssh_exec_command(
             command_timeout=command_timeout,
         )
     )
+    result["stdout"] = truncate_text(result.get("stdout"), max_output_chars)
+    result["stderr"] = truncate_text(result.get("stderr"), max_output_chars)
     return SshExecOutput.model_validate(result)
 
 

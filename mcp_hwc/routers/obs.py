@@ -16,6 +16,8 @@ from mcp_hwc.schemas.outputs import (
     ObjectMutationOutput,
 )
 
+_OBJECT_ROW_NOISE = frozenset({"owner_id", "owner_name"})
+
 _RO_CLOUD = ToolAnnotations(
     readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True
 )
@@ -107,6 +109,11 @@ def obs_list_objects(
             region=region,
         )
     )
+    # Owner is the same for every row of a bucket and null fields carry nothing.
+    result["objects"] = [
+        {k: v for k, v in obj.items() if v is not None and k not in _OBJECT_ROW_NOISE}
+        for obj in result.get("objects", [])
+    ]
     return ObjectListOutput.model_validate(result)
 
 

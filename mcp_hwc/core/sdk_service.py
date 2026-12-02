@@ -2609,43 +2609,35 @@ def resolve_service_spec(
 
 
 def list_supported_services(query: str | None = None) -> dict[str, object]:
+    """List services. Without ``query`` the list is compact; with one, entries carry details.
+
+    The filter matches the service name, display name, implementation name and aliases only.
+    Prerequisites and provisioning notes are not searched, so ``ecs`` does not return every
+    service that merely mentions ECS.
+    """
     services = []
     query_text = query.strip().lower() if query else None
 
     for spec in SERVICE_SPECS.values():
         searchable_text = " ".join(
-            [
-                spec.name,
-                spec.display_name,
-                spec.implementation_name,
-                *spec.aliases,
-                *(spec.provisioning_prerequisites or ()),
-                spec.provisioning_notes or "",
-            ]
+            [spec.name, spec.display_name, spec.implementation_name, *spec.aliases]
         ).lower()
         if query_text and query_text not in searchable_text:
             continue
 
-        services.append(
-            {
-                "service": spec.name,
-                "display_name": spec.display_name,
-                "implementation": spec.implementation_name,
-                "sdk_package_root": spec.sdk_package_root,
-                "tool_prefix": spec.name,
-                "service_tools": [
-                    f"{spec.name}_list_operations",
-                    f"{spec.name}_describe_operation",
-                    f"{spec.name}_call_operation",
-                ],
-                "aliases": list(spec.aliases),
-                "default_api_version": spec.default_api_version,
-                "available_api_versions": list(spec.versions),
-                "credential_scope": spec.credential_scope,
-                "provisioning_prerequisites": list(spec.provisioning_prerequisites),
-                "provisioning_notes": spec.provisioning_notes,
-            }
-        )
+        entry: dict[str, object] = {"service": spec.name, "display_name": spec.display_name}
+        if spec.aliases:
+            entry["aliases"] = list(spec.aliases)
+        if query_text:
+            entry["default_api_version"] = spec.default_api_version
+            if len(spec.versions) > 1:
+                entry["available_api_versions"] = list(spec.versions)
+            entry["credential_scope"] = spec.credential_scope
+            if spec.provisioning_prerequisites:
+                entry["provisioning_prerequisites"] = list(spec.provisioning_prerequisites)
+            if spec.provisioning_notes:
+                entry["provisioning_notes"] = spec.provisioning_notes
+        services.append(entry)
 
     return {
         "total_count": len(SERVICE_SPECS),
@@ -2994,14 +2986,59 @@ def render_dense_type_schema(
     return "\n".join(lines)
 
 
-def project_response_fields(data: Any, fields: Sequence[str] | None) -> Any:
-    if not fields or data is None:
-        return data
+_MISSING = object()
 
-    target_fields = {f.strip() for f in fields if f.strip()}
-    if not target_fields:
-        return data
 
+def _project_path(node: Any, parts: list[str]) -> Any:
+    """Project one dotted path. Lists are walked transparently; misses return ``_MISSING``."""
+    if not parts:
+        return node
+    if isinstance(node, list):
+        return [
+            {} if (projected := _project_path(item, parts)) is _MISSING else projected
+            for item in node
+        ]
+    if isinstance(node, dict):
+        key = parts[0].removesuffix("[]")
+        if key not in node:
+            return _MISSING
+        child = _project_path(node[key], parts[1:])
+        return _MISSING if child is _MISSING else {key: child}
+    return _MISSING
+
+
+def _deep_merge(left: Any, right: Any) -> Any:
+    if isinstance(left, dict) and isinstance(right, dict):
+        merged = dict(left)
+        for key, value in right.items():
+            merged[key] = _deep_merge(merged[key], value) if key in merged else value
+        return merged
+    if isinstance(left, list) and isinstance(right, list) and len(left) == len(right):
+        return [_deep_merge(a, b) for a, b in zip(left, right, strict=True)]
+    return right
+
+
+def _has_content(value: Any) -> bool:
+    if isinstance(value, dict):
+        return any(_has_content(item) for item in value.values())
+    if isinstance(value, list):
+        return any(_has_content(item) for item in value)
+    return value is not None and value != ""
+
+
+def _describe_keys(data: Any) -> str:
+    if isinstance(data, list) and data and isinstance(data[0], dict):
+        return f"list items have keys: {', '.join(sorted(data[0]))}"
+    if not isinstance(data, dict):
+        return "the response is not an object"
+    parts = [f"top-level keys: {', '.join(sorted(data)) or '(none)'}"]
+    for key, value in data.items():
+        if isinstance(value, list) and value and isinstance(value[0], dict):
+            parts.append(f"'{key}' items have keys: {', '.join(sorted(value[0]))}")
+    return "; ".join(parts)
+
+
+def _project_plain_names(data: Any, target_fields: set[str]) -> Any:
     if isinstance(data, dict):
         result = {}
         for k, v in data.items():
@@ -3031,6 +3068,39 @@ def project_response_fields(data: Any, fields: Sequence[str] | None) -> Any:
         ]
 
     return data
+
+
+def project_response_fields(data: Any, fields: Sequence[str] | None) -> Any:
+    """Keep only the requested keys of ``data``.
+
+    A plain name (``"id"``) keeps that key at the top level and inside list items or nested
+    objects one level down. A dotted path (``"security_groups.name"``, ``"a.b[].c"``) walks
+    from the response root, passing through lists. When nothing matches, raises with the keys
+    that are available, so a wrong guess is never mistaken for an empty result.
+    """
+    if not fields or data is None:
+        return data
+
+    specs = [f.strip() for f in fields if f.strip()]
+    if not specs:
+        return data
+
+    plain = {spec for spec in specs if "." not in spec and "[" not in spec}
+    paths = [spec.split(".") for spec in specs if spec not in plain]
+
+    projected: Any = _project_plain_names(data, plain) if plain else _MISSING
+    for parts in paths:
+        part = _project_path(data, parts)
+        if part is _MISSING:
+            continue
+        projected = part if projected is _MISSING else _deep_merge(projected, part)
+
+    if projected is _MISSING or (_has_content(data) and not _has_content(projected)):
+        raise ValueError(
+            f"None of the requested fields {specs} matched the response; "
+            f"{_describe_keys(data)}."
+        )
+    return projected
 
 
 def format_list_as_markdown_table(

@@ -66,6 +66,7 @@ class ServiceListOutput(BaseModel):
     """Output for listing supported Huawei Cloud services."""
 
     total_count: int
+    returned_count: int | None = None
     services: list[dict[str, object]]
 
 
@@ -100,6 +101,7 @@ class ApiCallOutput(BaseModel):
     operation: str
     region: str | None = None
     response: object
+    truncated: dict[str, object] | None = None
 
 
 class WaitConditionOutput(BaseModel):
@@ -113,7 +115,7 @@ class WaitConditionOutput(BaseModel):
     attempts: int | None = None
     elapsed_seconds: float | None = None
     value: object = None
-    last_result: dict[str, object] | None = None
+    truncated: dict[str, object] | None = None
 
 
 # --- compute ---
@@ -240,6 +242,7 @@ class K8sResourceOutput(BaseModel):
     wait_satisfied: bool | None = None
     parsed_output: object = None
     stdout: str | None = None
+    truncated: dict[str, object] | None = None
 
 
 class K8sLogsOutput(BaseModel):

@@ -7,6 +7,8 @@ from pydantic import Field
 
 from mcp_hwc.cloud_services.cli_service import ContainerMount
 from mcp_hwc.core import service_factory
+from mcp_hwc.core.output_limits import MaxOutputChars, truncate_text
+from mcp_hwc.core.response_compaction import compact_to_budget
 from mcp_hwc.core.tool_registry import ToolRegistry
 from mcp_hwc.schemas.outputs import (
     K8sExecOutput,
@@ -167,6 +169,7 @@ def k8s_get_resource(
         Field(description="Timeout for wait mode in seconds.", ge=1, le=3600),
     ] = 300,
     output: Annotated[str, Field(description="kubectl output format (e.g. json, wide).")] = "",
+    max_output_chars: MaxOutputChars = None,
 ) -> K8sResourceOutput:
     """Inspect or wait on Kubernetes resources via kubectl get/wait."""
 
@@ -236,10 +239,19 @@ def k8s_get_resource(
             "resource_type": "kubernetes",
             "resource": resource,
             "namespace": namespace,
-            "parsed_output": parsed,
         }
         if output == "json" and parsed is not None:
+            # Empty values are kept: `emptyDir: {}` and similar are real manifest settings.
+            shown, truncations = compact_to_budget(
+                parsed, max_items=0, max_chars=max_output_chars, strip_empty=False
+            )
+            response_data["parsed_output"] = shown
             response_data.pop("stdout", None)
+            if truncations:
+                response_data["truncated"] = {"lists": truncations}
+        else:
+            response_data["parsed_output"] = None
+            response_data["stdout"] = truncate_text(result.get("stdout"), max_output_chars)
         return response_data
 
     return K8sResourceOutput.model_validate(service_factory._run_tool_call(run))
@@ -327,6 +339,7 @@ def k8s_get_logs(
     tail_lines: Annotated[int, Field(description="Number of trailing lines.", ge=1)] = 200,
     since: Annotated[str | None, Field(description="Relative duration (e.g. 10m, 1h).")] = None,
     previous: Annotated[bool, Field(description="Fetch previous terminated container logs.")] = False,
+    max_output_chars: MaxOutputChars = None,
 ) -> K8sLogsOutput:
     """Fetch container logs from a Kubernetes pod via kubectl logs."""
 
@@ -371,7 +384,7 @@ def k8s_get_logs(
             "resource": pod,
             "namespace": namespace,
             "container": container,
-            "logs": result["stdout"],
+            "logs": truncate_text(result["stdout"], max_output_chars),
         }
 
     return K8sLogsOutput.model_validate(service_factory._run_tool_call(run))
@@ -383,6 +396,7 @@ def k8s_exec_pod(
     namespace: Annotated[str, Field(description="Pod namespace.")],
     command: Annotated[str, Field(description="Shell command to execute inside the pod.")],
     container: Annotated[str | None, Field(description="Container name (multi-container pods).")] = None,
+    max_output_chars: MaxOutputChars = None,
 ) -> K8sExecOutput:
     """Execute a shell command inside a Kubernetes pod via kubectl exec."""
 
@@ -421,6 +435,8 @@ def k8s_exec_pod(
         )
         return {
             **result,
+            "stdout": truncate_text(result.get("stdout"), max_output_chars),
+            "stderr": truncate_text(result.get("stderr"), max_output_chars),
             "pod": pod,
             "namespace": namespace,
             "container": container,

@@ -98,10 +98,10 @@ def test_slim_adds_truncated_hint_with_list_paths() -> None:
     slim = slim_call_result(result)
 
     assert len(slim["response"]["vpcs"]) == DEFAULT_MAX_ITEMS
-    assert slim["_truncated"]["lists"] == [
+    assert slim["truncated"]["lists"] == [
         {"path": "vpcs", "total": DEFAULT_MAX_ITEMS + 5, "shown": DEFAULT_MAX_ITEMS}
     ]
-    assert "fields" in slim["_truncated"]["hint"]
+    assert "fields" in slim["truncated"]["hint"]
 
 
 def test_slim_passes_non_dict_through() -> None:

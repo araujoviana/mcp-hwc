@@ -26,6 +26,13 @@ While the project is pre-1.0 (`0.x.y`), breaking changes are expected and bump M
 - Read-only mode (`MCP_HWC_READ_ONLY=1` or `--read-only`) exposes only read-only tools and skips OBS spooling in `lts_query_logs` / `mrs_run_sql`.
 - `MCP_HWC_ENABLE_SERVICE_TOOLS`, `postgres_execute_sql`, `helm_action`, and `huaweicloud_resolve_defaults` were removed; per-service `*_list_operations`, `*_describe_operation`, and `*_call_operation` tools no longer exist.
 
+## Output Size (0.7.0)
+
+- Every tool that returns variable-length data is bounded by `mcp_hwc/core/output_limits.py`: 20,000 chars by default, `MCP_HWC_MAX_OUTPUT_CHARS` to change it, `max_output_chars` per call (ceiling 1,000,000). There is no "unlimited" value on purpose.
+- Text (`ssh_*`, `k8s_get_logs`, `k8s_exec_pod`) is cut in the middle with `truncate_text`. Structured data goes through `compact_to_budget`, which binary-searches the largest list cap that fits. Kubernetes JSON uses `strip_empty=False` because `emptyDir: {}` is meaningful.
+- Truncation is reported in a `truncated` field on the output model. Pydantic drops fields a model does not declare, so any new response metadata must be added to the output model in `mcp_hwc/schemas/outputs.py` or the client never sees it.
+- `api_read`/`api_write` `fields` accepts plain names or dotted paths, and raises when nothing matches.
+
 ## Safety & Defaults
 
 - Assume the user wants the least-input path, EXCEPT confirm with the user before creating billed resources (EIPs, VMs, DBs, backups, KMS/CBR), opening network ingress (SSH CIDRs), or running destructive operations when unrequested or ambiguous.

@@ -8,7 +8,12 @@ from pydantic import Field
 
 from mcp_hwc.core import service_factory
 from mcp_hwc.core.errors import HelperToolError
-from mcp_hwc.core.response_compaction import DEFAULT_MAX_ITEMS, slim_call_result
+from mcp_hwc.core.output_limits import MaxOutputChars
+from mcp_hwc.core.response_compaction import (
+    DEFAULT_MAX_ITEMS,
+    compact_to_budget,
+    slim_call_result,
+)
 from mcp_hwc.core.sdk_classification import classify_operation
 from mcp_hwc.core.sdk_service import (
     list_supported_services,
@@ -45,22 +50,16 @@ _DESTRUCTIVE_CLOUD = ToolAnnotations(
 def api_list_services(
     query: Annotated[
         str | None,
-        Field(description="Filter by service name or alias."),
+        Field(description="Filter by service name or alias; adds versions and prerequisites."),
     ] = None,
 ) -> ServiceListOutput:
-    """List supported Huawei Cloud services (194 SDKs), aliases, and API versions."""
+    """List supported Huawei Cloud services (194 SDKs). Pass a query for details."""
 
     def run() -> dict[str, object]:
         result = list_supported_services(query=query)
         for service in result.get("services", []):
-            if not isinstance(service, dict):
-                continue
-            service["service_tools"] = []
-            if service.get("service") == "ecs":
+            if isinstance(service, dict) and service.get("service") == "ecs":
                 service["workflow_tools"] = ["ecs_create_vm", "ecs_list_flavors"]
-            if not query:
-                service.pop("implementation", None)
-                service.pop("sdk_package_root", None)
         result["tooling_notes"] = [
             "Inspect operations with api_list_operations and api_describe_operation.",
             "Use api_read for verified read-only SDK calls and api_write for mutations.",
@@ -238,12 +237,21 @@ def api_read(
     ] = None,
     fields: Annotated[
         list[str] | None,
-        Field(description="Response paths to project."),
+        Field(
+            description=(
+                "Keep only these keys, e.g. ['id','name'] or dotted paths like "
+                "'security_groups.name'. Strongly reduces large lists."
+            )
+        ),
     ] = None,
     max_items: Annotated[
-        int,
-        Field(description="Max list items (0=unlimited).", ge=0),
-    ] = DEFAULT_MAX_ITEMS,
+        int | None,
+        Field(
+            description="Max items per list. Default 20, or no cap when fields is set (0=no cap).",
+            ge=0,
+        ),
+    ] = None,
+    max_output_chars: MaxOutputChars = None,
     api_version: Annotated[
         str | None,
         Field(description="API version override."),
@@ -271,7 +279,10 @@ def api_read(
             parameters=parameters,
             fields=fields,
         )
-        return slim_call_result(result, verbose=False, max_items=max_items)
+        item_cap = max_items if max_items is not None else (0 if fields else DEFAULT_MAX_ITEMS)
+        return slim_call_result(
+            result, verbose=False, max_items=item_cap, max_chars=max_output_chars
+        )
 
     return ApiCallOutput.model_validate(service_factory._run_tool_call(run))
 
@@ -299,7 +310,7 @@ def api_write(
     ] = False,
     fields: Annotated[
         list[str] | None,
-        Field(description="Response paths to project."),
+        Field(description="Keep only these keys, e.g. ['id','name'] or 'servers.name'."),
     ] = None,
     api_version: Annotated[
         str | None,
@@ -418,20 +429,20 @@ def api_wait_condition(
                     expected_value=expected_value,
                     match_mode=resolved_mode,
                 ):
-                    return {
+                    shown_value, truncations = compact_to_budget(last_value)
+                    matched: dict[str, object] = {
                         "service": last_result["service"],
                         "operation": normalized_op,
                         "region": last_result.get("region"),
-                        "endpoint": last_result.get("endpoint"),
                         "response_path": response_path,
-                        "match_mode": resolved_mode,
-                        "expected_value": expected_value,
                         "matched": True,
                         "attempts": attempts,
                         "elapsed_seconds": round(time.monotonic() - started_at, 3),
-                        "value": last_value,
-                        "last_result": last_result,
+                        "value": shown_value,
                     }
+                    if truncations:
+                        matched["truncated"] = {"lists": truncations}
+                    return matched
                 if str(last_value).upper() in {"FAIL", "FAILED", "ERROR"} and (
                     expected_value is None or str(last_value).upper() != str(expected_value).upper()
                 ):
